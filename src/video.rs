@@ -28,6 +28,7 @@ use windows_sys::Win32::System::{
 pub struct Source {
     url: String,
     provider: &'static str,
+    player_id: String,
 }
 
 fn canonical(input: &str, stream: bool) -> Option<Source> {
@@ -55,6 +56,7 @@ fn canonical(input: &str, stream: bool) -> Option<Source> {
             return None;
         }
         return Some(Source {
+            player_id: String::new(),
             url: format!("https://www.youtube.com/watch?v={id}"),
             provider: "YouTube",
         });
@@ -67,6 +69,7 @@ fn canonical(input: &str, stream: bool) -> Option<Source> {
             .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
     {
         return Some(Source {
+            player_id: String::new(),
             url: u.into(),
             provider: "Vimeo",
         });
@@ -151,6 +154,7 @@ fn canonical(input: &str, stream: bool) -> Option<Source> {
     if let Some(provider) = named {
         u.set_fragment(None);
         return Some(Source {
+            player_id: String::new(),
             url: u.into(),
             provider,
         });
@@ -167,6 +171,7 @@ fn canonical(input: &str, stream: bool) -> Option<Source> {
     };
     u.set_fragment(None);
     Some(Source {
+        player_id: String::new(),
         url: u.into(),
         provider,
     })
@@ -176,23 +181,40 @@ pub fn standalone(url: &str) -> bool {
     canonical(url, false).is_some()
 }
 pub fn sources(scan: &Scan) -> Vec<Source> {
-    if scan.protected_media {
+    // A legacy client reports only a page-wide signal. With current clients
+    // accept only unambiguous, independently attributed siblings.
+    if scan.protected_media && !scan.players.iter().any(|p| p.protection == "indicated") {
         return vec![];
     }
+    let restricted = scan.protected_media || scan.players.iter().any(|p| p.unavailable());
     let mut known = HashSet::new();
     let mut sources = Vec::new();
-    for s in canonical(&scan.url, false)
-        .into_iter()
-        .chain(scan.streams.iter().filter_map(|u| canonical(u, true)))
+    for (raw, stream) in
+        std::iter::once((&scan.url, false)).chain(scan.streams.iter().map(|u| (u, true)))
     {
-        if known.insert(s.url.clone()) {
-            sources.push(s);
+        let Some(mut source) = canonical(raw, stream) else {
+            continue;
+        };
+        let mut players = scan.players.iter().filter(|p| p.sources.contains(raw));
+        if let Some(p) = players.next() {
+            if p.unavailable() || players.any(|other| other.unavailable() || other.id != p.id) {
+                continue;
+            }
+            source.player_id = p.id.clone();
+        } else if restricted {
+            continue;
+        }
+        if known.insert(source.url.clone()) {
+            sources.push(source);
         }
     }
     sources
 }
 
-pub fn notice(scan: &Scan, failed: bool) -> &'static str {
+pub fn notice(scan: &Scan) -> &'static str {
+    if !scan.players.is_empty() {
+        return "";
+    }
     if scan.hotmart && (scan.protected_media || !scan.items.iter().any(|item| item.kind == "video"))
     {
         // The panel handles the Hotmart notice using current connection state, which
@@ -200,8 +222,6 @@ pub fn notice(scan: &Scan, failed: bool) -> &'static str {
         ""
     } else if scan.protected_media {
         "O player indicou mídia protegida. Use o modo offline da plataforma quando disponível."
-    } else if failed {
-        "Alguns vídeos não disponibilizaram uma qualidade para baixar. Tente atualizar a página ou abrir o vídeo no Firefox."
     } else if scan.blocked > 0
         && !scan
             .items
@@ -327,13 +347,14 @@ pub(crate) async fn discover(page: &str) -> Vec<Media> {
         return Vec::new();
     }
     let source = Source {
+        player_id: String::new(),
         url: page.into(),
         provider: "Player da página",
     };
     let Ok(Ok(meta)) = timeout(Duration::from_secs(32), probe(&source)).await else {
         return Vec::new();
     };
-    let mut result = formats(&meta, &source, usize::MAX);
+    let (_, mut result) = classify(&meta, &source, usize::MAX);
     for file in &mut result {
         file.family = "expanded-player".into();
         file.local = true;
@@ -474,7 +495,12 @@ fn formats(meta: &Value, input: &Source, group: usize) -> Vec<Media> {
             ext: out_ext.into(),
             url: input.url.clone(),
             label: clean_title.clone(),
-            family: format!("player-{group}"),
+            player_id: input.player_id.clone(),
+            family: if input.player_id.is_empty() {
+                format!("player-{group}")
+            } else {
+                format!("player-{}", input.player_id)
+            },
             format,
             quality,
             width,
@@ -498,53 +524,117 @@ fn formats(meta: &Value, input: &Source, group: usize) -> Vec<Media> {
     out
 }
 
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum ResolveOutcome {
+    Ready,
+    ProtectedSignal,
+    AccessDenied,
+    Unsupported,
+    TimedOut,
+    ToolUnavailable,
+    Unknown,
+}
+impl ResolveOutcome {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Ready => "ready",
+            Self::ProtectedSignal => "protectedSignal",
+            Self::AccessDenied => "accessDenied",
+            Self::Unsupported => "unsupported",
+            Self::TimedOut => "timedOut",
+            Self::ToolUnavailable => "toolUnavailable",
+            Self::Unknown => "unknown",
+        }
+    }
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::Ready => "",
+            Self::ProtectedSignal => "O player indicou proteção. Consulte as opções da plataforma.",
+            Self::AccessDenied => {
+                "Acesso recusado pelo site. Verifique as opções disponíveis na página."
+            }
+            Self::Unsupported => "Formato ou transmissão ao vivo sem suporte para download.",
+            Self::TimedOut => "O tempo de consulta do vídeo acabou. Tente atualizar a análise.",
+            Self::ToolUnavailable => {
+                "Mantenha a pasta video do pacote ao lado do aplicativo para consultar as qualidades."
+            }
+            Self::Unknown => {
+                "Não foi possível confirmar uma qualidade disponível para este player."
+            }
+        }
+    }
+}
+
 pub struct Resolved {
     pub items: Vec<Media>,
-    pub failed: bool,
-    pub message: String,
+    pub player_id: String,
+    pub outcome: ResolveOutcome,
     pub pending: bool,
 }
-pub async fn resolve(sources: Vec<Source>, mut emit: impl FnMut(Resolved)) {
-    let mut result = Resolved {
-        items: vec![],
-        failed: false,
-        message: String::new(),
-        pending: false,
+
+fn classify(meta: &Value, source: &Source, index: usize) -> (ResolveOutcome, Vec<Media>) {
+    use ResolveOutcome::*;
+    let rows = meta["formats"].as_array();
+    let state = if meta["has_drm"] == true
+        || rows.is_some_and(|r| !r.is_empty() && r.iter().all(|f| f["has_drm"] == true))
+    {
+        ProtectedSignal
+    } else if matches!(
+        text(meta, "availability"),
+        "private" | "needs_auth" | "subscriber_only" | "premium_only"
+    ) {
+        AccessDenied
+    } else if meta["is_live"] == true
+        || text(meta, "_type") == "playlist"
+        || matches!(text(meta, "live_status"), "is_live" | "is_upcoming")
+    {
+        Unsupported
+    } else if rows.is_some() {
+        let choices = formats(meta, source, index);
+        if !choices.is_empty() {
+            return (Ready, choices);
+        }
+        Unsupported
+    } else {
+        Unknown
     };
-    if let Err(e) = command() {
-        result.message = e.to_string();
-        emit(result);
-        return;
-    }
+    (state, vec![])
+}
+
+pub async fn resolve(sources: Vec<Source>, mut emit: impl FnMut(Resolved)) {
     let mut tasks = tokio::task::JoinSet::new();
     let mut iter = sources.into_iter().enumerate();
+    let available = command().is_ok();
     loop {
         while tasks.len() < 2 {
             let Some((idx, s)) = iter.next() else {
                 break;
             };
             tasks.spawn(async move {
-                match timeout(Duration::from_secs(38), probe(&s)).await {
-                    Ok(Ok(data)) => formats(&data, &s, idx),
-                    _ => vec![],
-                }
+                let (outcome, items) = if !available {
+                    (ResolveOutcome::ToolUnavailable, vec![])
+                } else {
+                    match timeout(Duration::from_secs(38), probe(&s)).await {
+                        Ok(Ok(data)) => classify(&data, &s, idx),
+                        Ok(Err(_)) => (ResolveOutcome::Unknown, vec![]),
+                        Err(_) => (ResolveOutcome::TimedOut, vec![]),
+                    }
+                };
+                (s.player_id, outcome, items)
             });
         }
         let Some(next) = tasks.join_next().await else {
             break;
         };
-        let items = next.unwrap_or_default();
-        result.failed |= items.is_empty();
-        if !items.is_empty() {
-            emit(Resolved {
-                items,
-                failed: false,
-                message: String::new(),
-                pending: true,
-            });
-        }
+        let (player_id, outcome, items) =
+            next.unwrap_or_else(|_| (String::new(), ResolveOutcome::Unknown, vec![]));
+        emit(Resolved {
+            items,
+            player_id,
+            outcome,
+            pending: !tasks.is_empty() || iter.len() > 0,
+        });
     }
-    emit(result);
 }
 
 pub async fn save(file: &Media, stage: &Path, progress: impl Fn(u64, u64)) -> Result<PathBuf> {
@@ -601,6 +691,64 @@ pub async fn save(file: &Media, stage: &Path, progress: impl Fn(u64, u64)) -> Re
 mod tests {
     use super::*;
     use serde_json::json;
+    fn mixed_page() -> Scan {
+        let mut scan:Scan=serde_json::from_value(json!({
+            "url":"https://club.hotmart.com/aula","protectedMedia":true,"scanId":"teste",
+            "players":[
+                {"id":"private","frameId":7,"access":"full","protection":"indicated","sources":["https://cdn.test/private.m3u8","https://cdn.test/private.mp4"]},
+                {"id":"public","frameId":8,"access":"full","protection":"none","sources":["https://cdn.test/public.m3u8"]}
+            ],
+            "streams":["https://cdn.test/private.m3u8","https://cdn.test/public.m3u8","https://cdn.test/unknown.mpd"],
+            "items":[{"url":"https://cdn.test/private.mp4","frameId":7,"kind":"video","source":"Rede"},
+                {"url":"https://cdn.test/roteiro.pdf","kind":"document","name":"roteiro.pdf","material":true},
+                {"url":"https://cdn.test/dialogo.mp3","kind":"audio","name":"dialogo.mp3","material":true},
+                {"url":"https://cdn.test/other.mp4","frameId":7,"kind":"video","source":"Rede"}]
+        })).unwrap();
+        scan.clean().unwrap();
+        scan
+    }
+    #[test]
+    fn independent_sources_survive_protected_sibling() {
+        let scan = mixed_page();
+        let ready = sources(&scan);
+        assert_eq!(ready.len(), 1);
+        assert_eq!(ready[0].url, "https://cdn.test/public.m3u8");
+        assert_eq!(
+            scan.items.iter().map(|f| f.index).collect::<Vec<_>>(),
+            [1, 2]
+        );
+        assert!(scan.items.iter().all(|f| f.material));
+    }
+    #[test]
+    fn ambiguous_source_stays_unavailable() {
+        let mut scan = mixed_page();
+        scan.players[0]
+            .sources
+            .push("https://cdn.test/public.m3u8".into());
+        assert!(sources(&scan).is_empty());
+        scan.players.clear();
+        assert!(sources(&scan).is_empty());
+    }
+    #[test]
+    fn classifies_only_explicit_failure_signals() {
+        let input = canonical("https://cdn.test/test.m3u8", false).unwrap();
+        for (meta, expected) in [
+            (json!({"has_drm":true}), ResolveOutcome::ProtectedSignal),
+            (
+                json!({"formats":[{"has_drm":true}]}),
+                ResolveOutcome::ProtectedSignal,
+            ),
+            (json!({"is_live":true}), ResolveOutcome::Unsupported),
+            (
+                json!({"availability":"needs_auth"}),
+                ResolveOutcome::AccessDenied,
+            ),
+            (json!({"formats":[]}), ResolveOutcome::Unsupported),
+            (json!({}), ResolveOutcome::Unknown),
+        ] {
+            assert_eq!(classify(&meta, &input, 0).0, expected);
+        }
+    }
     #[test]
     fn providers() {
         for url in [

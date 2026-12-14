@@ -148,6 +148,10 @@ async function runProbe(url,phase) {
       await check("Página com player e anexo",()=>results?.url.endsWith("/aviso")&&!busy,25000);
       const notice=()=>$("mediaStatus").textContent;
       await check("O quadro do player atravessa a ponte Rust",()=>results.players?.[0]?.access==="partial",800);
+      click("#diagnosticButton");
+      await check("Diagnóstico sem URLs, títulos, conta ou nomes",()=>$("diagnostic").open &&
+        /1 player/.test($("diagnosticReport").textContent) && !/(https?|hotmart|Exercícios|Filme|private|\.pdf)/i.test($("diagnosticReport").textContent),750);
+      $("diagnostic").close();
       const observed=results.players;
       const lesson={...results,players:[],url:"https://club.hotmart.com/aula",browser:true};
       await check("Link manual explicado sem afirmar DRM",()=>/link manual/i.test(notice())&&!/DRM/.test(notice()),600);
@@ -206,7 +210,7 @@ async function runProbe(url,phase) {
       const docs=["Exercícios.pdf","Diálogo.pdf","Diálogo.mp3"].map((name,i)=>({
         name,kind:i===2?"audio":"document",material:true,url:url+"/material-"+i,ext:i===2?"mp3":"pdf"
       }));
-      setResults({...lesson,players:observed,items:docs});
+      setResults({...lesson,players:observed,items:[...docs]});
       await check("Vídeo detectado não vira download",()=>$("count-video").textContent==="1" &&
         $("summary").textContent.includes("1 vídeo detectado · 3 arquivos disponíveis") &&
         document.querySelector("[data-group=video] .playerRow") && shown.length===3,900);
@@ -220,6 +224,13 @@ async function runProbe(url,phase) {
         url:url+"/viagem.mp4",format:"hd",quality:"720p",ext:"mp4"}]});
       await check("Resolução substitui a linha sem duplicata",()=>!document.querySelector(".playerRow") &&
         $("count-video").textContent==="1" && shown.length===1 && chosen.size===3,800);
+      const mixed=[{...observed[0],id:"private",protection:"indicated"},{...observed[0],id:"access",access:"denied"},
+        {...observed[0],id:"late",access:"full",outcome:"timedOut"},{...observed[0],id:"ready",access:"full"}];
+      setResults({...lesson,players:mixed,protectedMedia:true,items:[...docs,
+        {name:"Filme",kind:"video",playerId:"ready",url:url+"/video.mp4",format:"hd",ext:"mp4"}]});
+      const states=()=>$("results").textContent;
+      await check("Causas independentes sem bloquear filme ou anexos",()=>chosen.size===0 && shown.length===4 &&
+        /proteção/.test(states()) && /acesso recusado/i.test(states()) && /tempo/i.test(states()),800);
       log("NOTICES_OK");
     } else if (phase==="gallery"){
       input("https://www.flickr.com/photos/nasacommons/9460188482");

@@ -47,8 +47,15 @@ function observe(r) {
   if (!doc || doc.id && r.documentId && doc.id!==r.documentId ||
       r.documentUrl && r.documentUrl.split("#")[0]!==doc.url.split("#")[0]) return;
   const key=frameId+"|"+r.url;
-  if (!watching() || !connected || r.incognito || r.tabId!==watched || r.method!=="GET" ||
-    ![200,206].includes(r.statusCode) || r.url.length>8192 || responses.size>=900 || responses.has(key)) return;
+  if (!watching() || !connected || r.incognito || r.tabId!==watched || r.method!=="GET" || r.url.length>8192) return;
+  if (r.statusCode===401 || r.statusCode===403) {
+    if (currentScan?.players?.some(p=>p.frameId===frameId && p.sources.includes(r.url))) {
+      responses.set(key,{url:r.url,status:r.statusCode,frameId,documentKey:doc.key});
+      changed(r.tabId);
+    }
+    return;
+  }
+  if (![200,206].includes(r.statusCode) || responses.size>=900 || responses.has(key)) return;
   // Only retain file metadata. Neither full headers nor request bodies cross the native bridge.
   const header=name=>r.responseHeaders?.find(h=>h.name.toLowerCase()===name)?.value||"";
   const type=header("content-type").split(";")[0].trim().toLowerCase();

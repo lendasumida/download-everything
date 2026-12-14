@@ -205,6 +205,8 @@ pub struct PlayerObservation {
     pub playing: bool,
     pub temporary: bool,
     pub protection: String,
+    #[serde(skip_deserializing)]
+    pub outcome: String,
     #[serde(skip_serializing)]
     pub sources: Vec<String>,
 }
@@ -256,7 +258,80 @@ pub fn embedded(url: &str) -> Option<(&'static str, Vec<u8>)> {
     (!bytes.is_empty()).then_some((ext, bytes))
 }
 
+impl PlayerObservation {
+    pub fn unavailable(&self) -> bool {
+        self.protection != "none" || matches!(self.access.as_str(), "denied" | "unknown")
+    }
+}
+
 impl Scan {
+    // Only allow counts, static states and version digits across the clipboard boundary.
+    pub fn diagnostic(&self, version: &str) -> String {
+        let version: String = version
+            .chars()
+            .filter(|c| c.is_ascii_digit() || *c == '.')
+            .take(24)
+            .collect();
+        let mut lines = vec![
+            format!(
+                "Download Everything {} · {}",
+                env!("CARGO_PKG_VERSION"),
+                if self.scan_id.is_some() {
+                    format!("Firefox · extensão {version}")
+                } else {
+                    "Link manual".into()
+                }
+            ),
+            format!(
+                "{} {} · {} materiais · {} fontes de mídia",
+                self.players.len(),
+                if self.players.len() == 1 {
+                    "player"
+                } else {
+                    "players"
+                },
+                self.items.iter().filter(|f| f.material).count(),
+                self.streams.len()
+            ),
+        ];
+        for p in &self.players {
+            let mut state = vec![match p.access.as_str() {
+                "full" => "Player acessível",
+                "partial" => "Acesso parcial",
+                "denied" => "Acesso recusado",
+                _ => "Acesso desconhecido",
+            }];
+            if p.playing {
+                state.push("Em reprodução");
+            }
+            if p.temporary {
+                state.push("Endereço temporário");
+            }
+            if p.protection == "indicated" {
+                state.push("Sinal de proteção");
+            }
+            if p.protection == "uncertain" {
+                state.push("Origem incerta");
+            }
+            if let Some(status) = match p.outcome.as_str() {
+                "timedOut" => Some("Tempo esgotado"),
+                "toolUnavailable" => Some("Componente ausente"),
+                "unknown" => Some("Falha sem diagnóstico"),
+                "protectedSignal" => Some("Sinal de proteção"),
+                "unsupported" => Some("Formato incompatível"),
+                "accessDenied" => Some("Acesso recusado"),
+                "ready" => Some("Qualidades disponíveis"),
+                _ => None,
+            } {
+                state.push(status);
+            }
+            lines.push(state.join(" · "));
+        }
+        if self.limited {
+            lines.push("Limite de análise atingido".into());
+        }
+        lines.join("\r\n")
+    }
     pub fn accepts_update(&self, next: &Scan) -> bool {
         self.scan_id.is_some()
             && self.scan_id == next.scan_id
@@ -358,7 +433,7 @@ impl Scan {
             {
                 return false;
             }
-            if !matches!(p.access.as_str(), "full" | "partial") {
+            if !matches!(p.access.as_str(), "full" | "partial" | "denied") {
                 p.access = "unknown".into();
             }
             if !matches!(p.protection.as_str(), "indicated" | "none") {
@@ -374,6 +449,20 @@ impl Scan {
             p.sources.retain(|s| web_url(s).is_some());
             true
         });
+        let mut unavailable = HashSet::new();
+        let mut attributable = HashSet::new();
+        for p in &self.players {
+            self.protected_media |= p.protection == "indicated";
+            for url in &p.sources {
+                if p.unavailable() {
+                    unavailable.insert(url.as_str());
+                } else {
+                    attributable.insert((p.frame_id, url.as_str()));
+                }
+            }
+        }
+        let restricted =
+            self.protected_media || self.players.iter().any(PlayerObservation::unavailable);
         self.items.truncate(4000);
         self.streams.truncate(20);
         self.streams.retain(|url| web_url(url).is_some());
@@ -468,6 +557,18 @@ impl Scan {
             }
             item.width = item.width.min(200000);
             item.height = item.height.min(200000);
+            if unavailable.contains(item.url.as_str()) && !item.button {
+                return false;
+            }
+            if restricted
+                && (item.kind == "video"
+                    || item.kind == "audio"
+                        && !item.material
+                        && !matches!(item.source.as_str(), "Anexo" | "Link" | "Material da aula"))
+                && !attributable.contains(&(item.frame_id, item.url.as_str()))
+            {
+                return false;
+            }
             item.source = item.source.chars().take(48).collect();
             item.banner &= item.kind == "image";
             true
@@ -479,6 +580,17 @@ impl Scan {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn diagnostic_does_not_copy_identifiers_names_or_addresses() {
+        let scan:Scan=serde_json::from_value(serde_json::json!({
+            "scanId":"secret","url":"https://private.test/t","title":"secret",
+            "players":[{"id":"private","title":"secret","access":"partial","protection":"none","sources":["https://private.test/t"]}]
+        })).unwrap();
+        let msg = scan.diagnostic("0.5.0secret");
+        assert!(msg.contains("1 player") && msg.contains("Acesso parcial"));
+        assert!(!msg.contains("private") && !msg.contains("secret") && !msg.contains("http"));
+    }
+
     #[test]
     fn playback_preserves_large_firefox_frame_ids() {
         let payload = serde_json::json!({"url":"https://lesson.test/", "players":[{"id":"p1","frameId":12884901889_u64,"protection":"none","access":"full"}],

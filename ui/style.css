@@ -298,6 +298,7 @@ dialog h2{padding-right:27px;font-size:23px}
 dialog h3{margin:22px 0 6px}
 dialog p,dialog li,dialog small,dialog .notice{font-size:var(--label);color:var(--dim);line-height:1.55;overflow-wrap:anywhere}
 dialog p{margin:9px 0}
+#diagnosticReport{white-space:pre-line;color:var(--ink);padding:12px;background:var(--hover);border-radius:6px;line-height:1.65;margin:18px 0 12px}
 dialog ol{padding-left:22px;margin:16px 0}
 dialog li{padding-left:4px;margin:10px 0}
 dialog li strong{font-weight:620;color:var(--ink)}

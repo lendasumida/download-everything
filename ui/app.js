@@ -449,6 +449,11 @@ function showLessonStatus() {
   $("lessonMessage").textContent=amount>0 ? "Encontrei "+amount+" de "+count(expected)+" em Materiais." :
     hints[state] || "O Firefox não conseguiu verificar a seção Materiais desta aula.";
 }
+$("diagnosticButton").onclick=()=>send("diagnostic",{selectionId:results.selectionId});
+$("copyDiagnostic").onclick=()=>{
+  send("copyDiagnostic",{selectionId:results.selectionId});
+  $("diagnostic").close();
+};
 $("observePlayback").onclick=()=>send("observePlayback",{
   active:!["watching","permission"].includes(results.playback),selectionId:results.selectionId
 });
@@ -474,9 +479,11 @@ function showMediaStatus() {
   showLessonStatus();
   const {browser,hotmart,protectedMedia,blocked,items,searching,videoMessage}=results;
   const unavailable=hotmart && !items.some(i=>i.kind==="video") && !(browser && results.players?.length);
-  const showHelp=hotmart && (protectedMedia || (unavailable && !searching));
+  const detailed=results.players?.length;
+  $("diagnosticButton").hidden=!(detailed || results.limited || blocked || results.hotmart || videoMessage);
+  const showHelp=hotmart && !detailed && (protectedMedia || (unavailable && !searching));
   let message=searching ? "Buscando qualidades de vídeo e áudio…" : videoMessage;
-  if (hotmart && protectedMedia) {
+  if (hotmart && protectedMedia && !detailed) {
     message="Hotmart · O player sinalizou proteção por DRM. A aula protegida não está disponível como arquivo para baixar aqui.";
   } else if (unavailable && !searching && !message) {
     if (!browser) message="Hotmart · O link manual não usa sua sessão do Firefox. Analise a aba da aula pela extensão.";
@@ -486,7 +493,8 @@ function showMediaStatus() {
     else if (blocked) message="Hotmart · Acompanhando a aba. O player usa um endereço temporário e nenhum arquivo de vídeo foi identificado.";
     else message="Hotmart · Acompanhando a aba. Nenhum vídeo direto encontrado até agora. Se a aula estiver pausada, inicie a reprodução.";
   }
-  if (playbackMessage && !protectedMedia && (!searching || results.playback==="permission")) message=playbackMessage;
+  if (detailed && browser && !searching && !videoMessage) message="";
+  if (playbackMessage && (!protectedMedia || detailed) && (!searching || results.playback==="permission")) message=playbackMessage;
   $("mediaStatus").hidden=!message;
   $("mediaStatus").classList.toggle("protected",!!protectedMedia);
   $("mediaStatusText").textContent=message || "";
@@ -568,10 +576,11 @@ function setResults(msg) {
 function addFormats(msg) {
   if (!results || results.selectionId!==msg.selectionId) return;
   results.searching=msg.searching;
+  if (msg.players) results.players=msg.players;
   results.videoMessage=msg.message;
   results.items.push(...msg.items);
   describeResults();
-  if (msg.items.length || !shown.length) render(true);
+  if (msg.items.length || msg.players?.length || !shown.length) render(true);
 }
 function addExtra(msg) {
   if (!results || msg.selectionId!==results.selectionId) return;
@@ -931,8 +940,16 @@ function foldLabel() {
   $("fold").onclick=()=>{for (const g of groups.values()) g.toggle(!any,false,true);foldLabel();syncInspector();};
 }
 function playerStatus(p) {
-  if (p.protection==="indicated") return "O player sinalizou proteção. Use as opções da plataforma.";
+  if (p.protection==="indicated" || p.outcome==="protectedSignal") return "O player sinalizou proteção. Use as opções da plataforma.";
   if (p.protection==="uncertain") return "Não foi possível confirmar a origem do vídeo.";
+  if (p.access==="denied" || p.outcome==="accessDenied") return "Acesso recusado pelo site. Verifique as opções no player.";
+  const outcome=({
+    timedOut:"O tempo de consulta acabou. Atualize a análise para tentar de novo.",
+    toolUnavailable:"Componente de vídeo ausente. Confira a instalação.",
+    unsupported:"Formato ou transmissão ao vivo sem suporte para download.",
+    unknown:"Não foi possível confirmar uma qualidade disponível para este vídeo."
+  })[p.outcome];
+  if (outcome) return outcome;
   if (p.access==="partial") return "Acesso parcial ao player. Ainda não foi possível verificar a reprodução.";
   if (results.searching) return "Procurando as qualidades disponíveis…";
   return (p.playing?"Em reprodução · ":"")+(p.temporary?"Endereço temporário, sem arquivo direto.":"Nenhum arquivo de vídeo disponível até agora.");
@@ -1266,6 +1283,12 @@ bridge.addEventListener("message", ({data}) => {
     case "settings": configure(data); break;
     case "loading": loading(data.active); break;
     case "gallery": setResults(data); break;
+    case "diagnostic":
+      if (results?.selectionId===data.selectionId) {
+        $("diagnosticReport").textContent=data.report;
+        $("diagnostic").showModal();
+      }
+      break;
     case "playbackStatus":
       if (results?.selectionId===data.selectionId) {results.playback=data.state;showMediaStatus();}
       break;

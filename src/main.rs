@@ -382,6 +382,15 @@ impl Manager {
                 .is_some_and(|old| old.url == scan.url && targets == video::sources(old));
         if reuse {
             let prior = self.gallery.as_ref().unwrap();
+            for p in &mut scan.players {
+                if let Some(old) = prior
+                    .players
+                    .iter()
+                    .find(|old| old.id == p.id && old.sources == p.sources)
+                {
+                    p.outcome.clone_from(&old.outcome);
+                }
+            }
             scan.items.extend(
                 prior
                     .items
@@ -401,7 +410,7 @@ impl Manager {
                     .await;
                 }));
             } else {
-                self.video_message = video::notice(&scan, false).into();
+                self.video_message = video::notice(&scan).into();
             }
         }
         let updating = self.playback.is_some() && scan.scan_id == self.playback && automatic;
@@ -768,6 +777,22 @@ impl Manager {
                 explore(&self.folder, false)?;
             }
             "zip" => explore(&bridge::extension(), true)?,
+            "diagnostic" | "copyDiagnostic" => {
+                ensure!(msg["selectionId"] == self.selection, "A análise mudou.");
+                let scan = self
+                    .gallery
+                    .as_ref()
+                    .context("Analise uma página primeiro.")?;
+                let report = scan.diagnostic(&self.firefox_version);
+                if command == "copyDiagnostic" {
+                    copy(&report)?;
+                    self.post(json!({"type":"note","message":"Diagnóstico copiado."}));
+                } else {
+                    self.post(
+                        json!({"type":"diagnostic","selectionId":self.selection,"report":report}),
+                    );
+                }
+            }
             "copyDebug" => copy("about:debugging#/runtime/this-firefox")?,
             "copyZip" => copy(&bridge::extension().to_string_lossy())?,
             "copyLibrary" => copy("https://play.hotmart.com/library")?,
@@ -885,12 +910,16 @@ impl Manager {
                 if let Some(scan) = self.gallery.as_mut() {
                     let start = scan.items.len();
                     scan.items.extend(result.items);
-                    self.video_message = if !result.message.is_empty() {
-                        result.message
-                    } else {
-                        video::notice(scan, result.failed).into()
-                    };
-                    let msg = json!({"type":"formats","selectionId":self.selection,"items":&scan.items[start..],"message":self.video_message,"searching":result.pending});
+                    if let Some(player) = scan.players.iter_mut().find(|p| p.id == result.player_id)
+                    {
+                        if player.outcome != "ready" {
+                            player.outcome = result.outcome.code().into();
+                        }
+                    } else if result.outcome != video::ResolveOutcome::Ready {
+                        self.video_message = result.outcome.message().into();
+                    }
+                    let msg = json!({"type":"formats","selectionId":self.selection,"items":&scan.items[start..],
+                        "players":scan.players,"message":self.video_message,"searching":result.pending});
                     self.post(msg);
                 }
             }

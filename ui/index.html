@@ -93,6 +93,7 @@
           <button id="expandPage" class="linkBtn" hidden aria-busy="false"></button>
           <span id="galleryFollow"></span>
           <button id="observePlayback" class="linkBtn" hidden aria-pressed="false"></button>
+          <button id="diagnosticButton" class="iconBtn" hidden aria-label="Diagnóstico da análise" title="Diagnóstico da análise" aria-haspopup="dialog"><i data-icon="info"></i></button>
           <div id="batch" hidden>
             <button type="button" class="iconBtn" id="unselect" title="Desmarcar todos" aria-label="Desmarcar todos" ><i data-icon="x"></i></button>
             <span id="pickedCount" role="status"></span>
@@ -168,6 +169,13 @@
     </ol>
     <div class="notice"><i data-icon="info"></i><span>Esta versão de teste precisa ser carregada de novo se você reiniciar o Firefox. Janelas privativas ficam de fora.</span></div>
     <div class="actions"><button class="primary close">Entendi</button></div>
+  </dialog>
+  <dialog id="diagnostic" aria-labelledby="diagnosticTitle">
+    <button class="iconBtn close" aria-label="Fechar"><i data-icon="x"></i></button>
+    <h2 id="diagnosticTitle">Diagnóstico da análise</h2>
+    <p id="diagnosticReport"></p>
+    <small>O relatório inclui somente versões, contagens e estados dos players. Endereços, títulos e dados da conta ficam de fora.</small>
+    <div class="actions"><button class="outline close">Fechar</button><button class="primary" id="copyDiagnostic"><i data-icon="copy"></i>Copiar diagnóstico</button></div>
   </dialog>
   <dialog id="hotmartOptions" aria-labelledby="hotmartTitle">
     <button class="iconBtn close" aria-label="Fechar"><i data-icon="x"></i></button>

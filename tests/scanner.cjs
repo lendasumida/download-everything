@@ -120,4 +120,21 @@ function playerSemArquivo(){
   assert.equal(protectedPage.players[0].protection,"indicated");
 }
 playerSemArquivo();
+function accessRefusalIsLocal() {
+  const a="https://cdn.test/a.mp4", b="https://cdn.test/b.mp4";
+  const players=[node("video",{src:a}),node("video",{src:b})];
+  const denied=collect(source,players,[],[{url:a,status:403},{url:"https://cdn.test/ad.jpg",status:401}]);
+  assert.equal(denied.players[0].access,"denied");
+  assert.equal(denied.players[1].access,"full");
+  assert(!denied.protectedMedia);
+  assert.deepEqual(Array.from(denied.items.filter(f=>f.kind==="video"),f=>f.url),[b]);
+  const mixed=collect(source,[node("video",{src:a},{mediaKeys:{}}),node("video",{src:b})],[],
+    [{url:a,kind:"video"},{url:b,kind:"video"},{url:"https://cdn.test/ambiguous.m3u8",stream:true}]);
+  assert.deepEqual(Array.from(mixed.items.filter(f=>f.kind==="video"),f=>f.url),[b]);
+  assert.equal(mixed.streams.length,0);
+  const blob=collect(source,[node("video",{},{currentSrc:"blob:https://cdn.test/123",readyState:3,paused:false})],[],
+    [{url:"https://cdn.test/master",stream:true}]);
+  assert(blob.players[0].sources.includes("https://cdn.test/master"));
+}
+accessRefusalIsLocal();
 console.log("OK · Imagens, anexos, tipos MIME, feeds, metadados, players, ações de aula e mídia protegida.");

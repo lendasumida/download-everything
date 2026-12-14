@@ -50,7 +50,7 @@
   const list = new Map(), streams = new Set(), blocked = new Set(), seen = new Set();
   // A player is an observation, never a synthetic download. Keep its sources
   // only to associate files and formats inside this scan.
-  const players=[], playerFor=new WeakMap();
+  const players=[], playerFor=new WeakMap(), denied=new Set(), manifests=new Set();
   function observePlayer(el,base,frame,values) {
     const playing=!frame && el.paused===false && !el.ended && el.readyState>=2;
     const temporary=!frame && (!!el.srcObject || values.some(v=>/^(blob:|mediasource:)/i.test(v)));
@@ -215,6 +215,7 @@
       extOf(d.label) || inlineExt || d.ext || extOf(raw);
     if (["m3u8","mpd"].includes(ext) || d.stream) {
       if (u && streams.size<20) streams.add(u.href);
+      if (u && (source==="Rede" || source==="Carregado") && manifests.size<20) manifests.add(href);
       return;
     }
     if (["m4s","ts","cmfv","cmfa","ism","m3u"].includes(ext)) return;
@@ -409,7 +410,7 @@
           const poster=attr("poster");
           const values=[el.currentSrc,attr("src"),attr("data-src"),attr("data-video-url")];
           if (tag==="video") observePlayer(el,base,false,values);
-          if (el.mediaKeys) protectedMedia=true;
+          if (el.mediaKeys || scope?.encrypted.has(el)) protectedMedia=true;
           else for (const src of values) {
             add(src,base,tag,"Player",{family:family(el),width:el.videoWidth,height:el.videoHeight,poster,title:attr("title")});
           }
@@ -418,10 +419,11 @@
         }
         case "source": {
           const parent=el.parentElement;
-          if (!parent || parent.mediaKeys) break;
+          if (!parent) break;
           const kind=parent.localName==="picture"?"image":parent.localName==="audio"?"audio":"video";
           const p=playerFor.get(parent), href=absolute(attr("src")||attr("data-src"),base);
           if (p && href && p.sources.length<16 && !p.sources.includes(href)) p.sources.push(href);
+          if (parent.mediaKeys || scope?.encrypted.has(parent)) break;
           const d={family:family(parent),poster:parent.poster,banner,ext:declared(attr("type"))};
           for (const key of ["src","data-src"]) add(attr(key),base,kind,"Fonte",{...d,height:attr("res")||attr("size")});
           for (const key of ["srcset","data-srcset","data-lazy-srcset"]) srcset(attr(key),base,d);
@@ -534,7 +536,9 @@
     if (node===doc) {
       if (google) googleImages(doc);
       for (const entry of win.performance.getEntriesByType("resource")) {
-        if (entry.responseStatus>=400 || (scope && entry.startTime<scope.since)) continue;
+        if (scope && entry.startTime<scope.since) continue;
+        if (entry.responseStatus===401 || entry.responseStatus===403) denied.add(entry.name);
+        if (entry.responseStatus>=400) continue;
         const hint=({img:"image",image:"image",video:"video",audio:"audio",script:"script",track:"subtitle"})[entry.initiatorType];
         add(entry.name,base,hint,"Carregado",{ext:declared(entry.contentType)});
       }
@@ -546,12 +550,40 @@
   const network=globalThis.__deResponseTypes;
   if (Array.isArray(network)) {
     delete globalThis.__deResponseTypes;
-    for (const r of network) add(r.url,location.href,r.kind,"Rede",r);
+    for (const r of network) {
+      if ([401,403].includes(r.status)) denied.add(r.url);
+      else add(r.url,location.href,r.kind,"Rede",r);
+    }
   }
   captureVectors();
+  const direct=players.filter(p=>p.access==="full");
+  const here=absolute(location.href,document.baseURI);
+  if (direct.length===1) {
+    const p=direct[0];
+    if (streams.has(here) && !p.sources.includes(here)) p.sources.push(here);
+    // Only infer a binding for one media element and one observed manifest
+    // in the same document. Never assign a guessed address to every player.
+    if (p.temporary && manifests.size===1 && players.length===1) {
+      const [manifest]=manifests;
+      if (!p.sources.includes(manifest)) p.sources.push(manifest);
+    }
+  }
+  const videoAt=new Map(), unavailable=new Set();
+  for (const p of players) {
+    if (p.sources.some(url=>denied.has(url))) p.access="denied";
+    for (const url of p.sources) {
+      if (p.access==="denied" || p.protection!=="none") unavailable.add(url);
+      else videoAt.set(url,p.id);
+    }
+  }
+  for (const url of unavailable) {
+    list.delete(url);
+    streams.delete(url);
+  }
+  for (const url of streams) {
+    if (!videoAt.has(url) && (protectedMedia || denied.has(url) || direct.length>1 && manifests.has(url))) streams.delete(url);
+  }
   const items=Array.from(list.values());
-  const videoAt=new Map();
-  for (const p of players) for (const url of p.sources) videoAt.set(url,p.id);
   for (const item of items) {
     if (item.kind==="video" && videoAt.has(item.url)) item.playerId=videoAt.get(item.url);
     item.family=String(root(item.family));
