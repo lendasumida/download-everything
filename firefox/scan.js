@@ -18,6 +18,8 @@
   if (extension) delete globalThis.__deScope;
   const controls=extension && !context && !materials && globalThis.__deSiteActions;
   const actions=[];
+  const links=new Set();
+  let linksTruncated=false;
   if (!context) {
     materials?.begin();
     if (controls) controls.begin();
@@ -393,6 +395,16 @@
       el.childElementCount<6 ? el.textContent : ""].map(s=>s?.trim()).find(s=>
         s && s.length<=220 && ["document","archive","audio","subtitle"].includes(byExt.get(extOf(s))));
     add(href,base,hint,"Link",{label:filename, title:attr("title"),ext:declared(attr("type"))});
+    // Keep only ordinary navigation from the top document. Rust checks each
+    // address again before showing it and before sending a public request.
+    if (!context && !hint && !filename && el.ownerDocument===document && href &&
+        !el.closest("form,[contenteditable=true]") && !el.hasAttribute("onclick")) {
+      if (links.size>=120) linksTruncated=true;
+      else {
+        const target=absolute(href,base);
+        if (target && target.length<=1024 && !list.has(target) && !streams.has(target)) links.add(target);
+      }
+    }
     if (google && href.includes("imgurl=")) {
       const link=absolute(href,base);
       if (link) {
@@ -634,7 +646,8 @@
   limits.items+=list.dropped;
   limits.sources+=streams.dropped;
   limited ||= limits.sources>0 || limits.items>0;
-  return {actions,context:context?.type||"",login:!!document.querySelector?.('input[type="password"]'),documentKey:scope?.id,title:document.title.slice(0,250),url:location.href.slice(0,8192),items,limited,limits,
+  const login=!!document.querySelector?.('input[type="password"]');
+  return {actions,links:login || protectedMedia || hotmart ? [] : [...links],linksTruncated,context:context?.type||"",login,documentKey:scope?.id,title:document.title.slice(0,250),url:location.href.slice(0,8192),items,limited,limits,
     blocked:blocked.size,protectedMedia,hotmart,players,streams:[...streams.values()],
     streamRanks:Array.from(streams.keys(),url=>streams.sizes.get(url).rank)};
 })();

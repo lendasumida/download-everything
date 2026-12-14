@@ -134,6 +134,12 @@ pub struct Media {
     pub button: bool,
     #[serde(rename = "sizeLabel")]
     pub size_label: String,
+    #[serde(
+        rename = "foundOn",
+        skip_deserializing,
+        skip_serializing_if = "String::is_empty"
+    )]
+    pub found_on: String,
     pub poster: String,
     pub width: u32,
     pub height: u32,
@@ -219,6 +225,10 @@ pub struct SiteAction {
 #[derive(Default, Deserialize, Serialize, Debug)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Scan {
+    #[serde(skip_serializing)]
+    pub links: Vec<String>,
+    #[serde(skip_serializing)]
+    pub links_truncated: bool,
     pub actions: Vec<SiteAction>,
     pub context: String,
     pub url: String,

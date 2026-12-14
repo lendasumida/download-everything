@@ -9,6 +9,7 @@ mod origin;
 #[path = "../tests/support/probe.rs"]
 mod probe;
 mod responses;
+mod site_search;
 mod video;
 mod views;
 
@@ -61,6 +62,7 @@ enum AppEvent {
     Formats(u64, video::Resolved),
     Versions(u64, usize, Vec<media::Media>),
     Extra(String, Vec<media::Media>),
+    SiteProgress(String, site_search::Progress, Vec<media::Media>),
     RefreshQueue,
     #[cfg(feature = "probe")]
     Probe,
@@ -338,17 +340,24 @@ impl Manager {
             "A página mudou. Tente a busca novamente."
         );
         if self.extra.is_some() {
-            self.cancel_extra();
             return Ok(());
         }
         let scan = self
             .gallery
             .as_ref()
             .context("Analise uma página primeiro.")?;
-        ensure!(
-            discovery::eligible(scan),
-            "Busca ampliada indisponível para esta página."
-        );
+        let scope = msg
+            .get("scope")
+            .map(|value| serde_json::from_value::<site_search::SearchScope>(value.clone()))
+            .transpose()?;
+        if let Some(request) = &scope {
+            request.validate(scan)?;
+        } else {
+            ensure!(
+                discovery::eligible(scan),
+                "Busca ampliada indisponível para esta página."
+            );
+        }
         ensure!(
             scan.items.len() < 4000,
             "A galeria chegou ao limite de arquivos."
@@ -363,12 +372,22 @@ impl Manager {
         let id = uuid::Uuid::new_v4().to_string();
         let proxy = self.proxy.clone();
         let tag = id.clone();
+        let site = scope.is_some();
         let worker = self.rt.spawn(async move {
-            let found = discovery::search(page, include_player).await;
-            let _ = proxy.send_event(AppEvent::Extra(tag, found));
+            if let Some(scope) = scope {
+                site_search::run(scope, |state, items| {
+                    let _ = proxy.send_event(AppEvent::SiteProgress(tag.clone(), state, items));
+                })
+                .await;
+            } else {
+                let found = discovery::search(page, include_player).await;
+                let _ = proxy.send_event(AppEvent::Extra(tag, found));
+            }
         });
         self.extra = Some((id, worker));
-        self.post(json!({"type":"expanding","active":true,"selectionId":self.selection}));
+        self.post(
+            json!({"type":"expanding","active":true,"selectionId":self.selection,"site":site}),
+        );
         Ok(())
     }
     fn display(&mut self, mut scan: Scan, browser: bool, automatic: bool) -> Result<()> {
@@ -451,7 +470,7 @@ impl Manager {
         self.post(json!({"type":"gallery","url":scan.url,"title":scan.title,"browser":browser,"selectionId":self.selection,
             "previousSelection":previous,"revision":scan.revision,"readerActive":reading,"login":scan.login,"automatic":automatic,"items":scan.items,"blocked":scan.blocked,"limited":scan.limited,"limits":scan.limits,
             "actions":scan.actions,"context":scan.context,"hotmart":scan.hotmart,"protectedMedia":scan.protected_media,"players":scan.players,"lessonPanel":scan.lesson_panel,
-            "canExpand":discovery::eligible(&scan),
+            "canExpand":discovery::eligible(&scan),"sitePreview":site_search::preview(&scan),
             "searching":self.resolver.is_some(),"videoMessage":self.video_message}));
         self.gallery = Some(scan);
         Ok(())
@@ -815,6 +834,7 @@ impl Manager {
                 self.send(json!({"cmd":"retryLesson","scanId":scan.scan_id}))?;
             }
             "expand" => self.more(&msg)?,
+            "stopExpand" if msg["selectionId"] == self.selection => self.cancel_extra(),
             "stop" => self.stop_scan(),
             "finishReader" if msg["selectionId"] == self.selection => self.finish_reader(),
             "clearGallery" => {
@@ -1030,6 +1050,34 @@ impl Manager {
             },
             AppEvent::Versions(id, index, files) if id == self.epoch => {
                 self.merge_versions(index, files)?
+            }
+            AppEvent::SiteProgress(id, mut progress, mut files)
+                if self.extra.as_ref().is_some_and(|(tag, _)| tag == &id) =>
+            {
+                if let Some(scan) = self.gallery.as_mut() {
+                    let start = scan.items.len();
+                    // Send only the newly appended rows. Existing selections and Firefox
+                    // download indices remain valid even if a player finishes in parallel.
+                    let known: HashSet<_> = scan
+                        .items
+                        .iter()
+                        .filter(|f| f.format.is_empty())
+                        .map(|f| f.url.as_str())
+                        .collect();
+                    files.retain(|f| !known.contains(f.url.as_str()));
+                    if start + files.len() > 4000 {
+                        progress.limited = true;
+                        files.truncate(4000usize.saturating_sub(start));
+                    }
+                    scan.items.extend(files);
+                    let done = progress.limited || progress.visited == progress.total;
+                    let update = json!({"type":"siteProgress","selectionId":self.selection,"progress":progress,
+                        "done":done,"items":&scan.items[start..]});
+                    if done && let Some((_, worker)) = self.extra.take() {
+                        worker.abort();
+                    }
+                    self.post(update);
+                }
             }
             AppEvent::Extra(id, files)
                 if self.extra.as_ref().is_some_and(|(tag, _)| tag == &id) =>

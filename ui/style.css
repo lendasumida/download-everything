@@ -298,6 +298,24 @@ dialog h2{padding-right:27px;font-size:23px}
 dialog h3{margin:22px 0 6px}
 dialog p,dialog li,dialog small,dialog .notice{font-size:var(--label);color:var(--dim);line-height:1.55;overflow-wrap:anywhere}
 dialog p{margin:9px 0}
+.siteHead{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:16px 0 6px}
+#siteDomain,#sitePages span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#siteCount{flex:none}
+#siteSearch .check,.siteFilters{font-size:var(--label)}
+#sitePages{max-height:clamp(88px,28vh,250px);overflow:auto;overscroll-behavior:contain;border-block:1px solid var(--rule);margin-bottom:6px}
+#sitePages label{min-height:34px;padding:0 6px}
+#sitePages label:hover{background:var(--hover)}
+#sitePages label:has(:disabled){opacity:.58;cursor:default}
+.siteFilters{display:grid;grid-template-columns:1.3fr 1fr;gap:16px;margin-top:16px}
+.siteFilters label{display:grid;gap:5px;min-width:0;color:var(--muted)}
+.siteFilters input{height:var(--hit);border:1px solid var(--btn-border);border-radius:5px;padding:0 10px;background:var(--surface)}
+#siteSearch .actions{margin-top:14px}
+#siteNotice .iconBtn{width:26px;height:26px}
+@media(max-height:610px){
+ #siteSearch{padding:16px 20px}
+ #sitePages{max-height:84px}
+ #siteHint,.siteHead,.siteFilters,#siteSearch .actions{margin-block:6px}
+}
 #diagnosticReport{white-space:pre-line;color:var(--ink);padding:12px;background:var(--hover);border-radius:6px;line-height:1.65;margin:18px 0 12px}
 dialog ol{padding-left:22px;margin:16px 0}
 dialog li{padding-left:4px;margin:10px 0}

@@ -336,15 +336,100 @@ $("fileChip").onclick=$("clearFilters").onclick=()=>resetFilters();
 $("filter").oninput=()=>{ if ($("filter").value) searchField("file",true); render(); };
 $("format").onchange=$("scope").onchange=()=>render();
 
-$("expandPage").onclick = () => {
-  if (results?.canExpand) send("expand",{selectionId:results.selectionId});
+const checkedPages=()=>[...$("sitePages").querySelectorAll(":checked")].map(i=>i.value);
+function updateChoices() {
+  const total=checkedPages().length;
+  for (const input of $("sitePages").querySelectorAll("input")) input.disabled=!input.checked && total>=5;
+  $("siteCount").textContent=total+" de 5";
+  $("startSite").disabled=!total || !$("siteMin").validity.valid;
+  $("startSite").textContent=total ? "Buscar em "+total+(total===1?" página":" páginas") : "Buscar nas páginas";
+}
+$("sitePages").onchange=$("siteMin").oninput=updateChoices;
+$("expandPage").onclick=()=>{
+  if (!results || results.expired) return;
+  const {selectionId,sitePreview:preview}=results;
+  if ($("expandPage").getAttribute("aria-busy")==="true") {
+    send("stopExpand",{selectionId});
+    return;
+  }
+  if (!preview?.pages.length) {
+    if (results.canExpand) send("expand",{selectionId});
+    return;
+  }
+  $("siteDomain").textContent=new URL(results.url).host;
+  $("currentPage").hidden=!results.canExpand;
+  $("sitePages").replaceChildren(...preview.pages.map(page=>{
+    const url=new URL(page), label=el("label","check"), box=el("input");
+    box.type="checkbox";
+    box.value=page;
+    label.title=page;
+    label.append(box,el("span","",url.pathname+url.search));
+    return label;
+  }));
+  $("siteExcluded").textContent=[preview.external && "Outros sites ("+preview.external+")",
+    preview.restricted && "Links restritos ou ações ("+preview.restricted+")",
+    preview.truncated && "Limite de links atingido"].filter(Boolean).join(" · ");
+  $("siteExcluded").hidden=!$("siteExcluded").textContent;
+  updateChoices();
+  $("siteSearch").showModal();
 };
-function expansion(active) {
+$("currentPage").onclick=()=>{
+  $("siteSearch").close();
+  $("siteNotice").hidden=true;
+  send("expand",{selectionId:results.selectionId});
+};
+$("startSite").onclick=()=>{
+  const kind=$("siteKind").value,selectedUrls=checkedPages();
+  if (!selectedUrls.length || selectedUrls.length>5 || !$("siteMin").reportValidity()) return;
+  $("siteSearch").close();
+  send("expand",{selectionId:results.selectionId,scope:{pageLimit:5,depth:1,selectedUrls,
+    kinds:kind?[kind]:[],minBytes:1024*Number($("siteMin").value),includeUnknown:$("unknownSize").checked}});
+};
+$("hideSite").onclick=()=>{$("siteNotice").hidden=true;};
+$("showExtra").onclick=()=>{
+  $("siteNotice").hidden=true;
+  $("filter").value=$("format").value="";
+  searchField("file",false);
+  $("scope").value="expanded";
+  changePage("explore","");
+};
+function siteProgress(msg) {
+  if (!results || results.selectionId!==msg.selectionId || !results.siteSearch) return;
+  const p=msg.progress;
+  results.siteSearch.added+=msg.items.length;
+  if (msg.items.length) {
+    results.items.push(...msg.items);
+    describeResults();
+    if (page==="explore") render(true);
+  }
+  const n=results.siteSearch.added;
+  $("siteReport").textContent=[(msg.done?"Busca encerrada":"Buscando")+" · "+p.visited+"/"+p.total+
+    " páginas · "+(n===1?"1 arquivo novo":n+" arquivos novos"),
+    p.redirects && "redirecionamentos ignorados ("+p.redirects+")",
+    p.restricted && "acesso restrito ("+p.restricted+")",
+    p.failed && "falhas de leitura ("+p.failed+")",p.limited && "limite de leitura atingido"].filter(Boolean).join(" · ");
+  $("showExtra").hidden=!n;
+  if (msg.done) {
+    delete results.siteSearch;
+    expansion(false);
+  }
+}
+function expansion(active,site=false) {
+  if (site && active) {
+    results.siteSearch={added:0};
+    $("siteReport").textContent="Buscando nas páginas escolhidas…";
+    $("siteNotice").hidden=false;
+    $("showExtra").hidden=true;
+  } else if (!active && results?.siteSearch) {
+    $("siteReport").textContent="Busca cancelada. Os arquivos já encontrados foram mantidos.";
+    delete results.siteSearch;
+  }
   const button=$("expandPage");
-  button.hidden=!results?.canExpand || results.protectedMedia || results.hotmart;
+  button.hidden=!(results?.canExpand || results?.sitePreview?.pages.length) ||
+    results.expired || results.protectedMedia || results.hotmart;
   button.setAttribute("aria-busy",String(active));
   button.title=active ? "Cancelar busca ampliada" :
-    "Procurar galerias, vídeos e áudios públicos nesta página. A busca interrompe o acompanhamento da aba.";
+    "Procurar arquivos públicos nesta página ou em páginas vinculadas. A busca pausa o acompanhamento da aba.";
   button.replaceChildren(icon(active?"loader-circle":"scan-search"),el("span","",active?"Cancelar busca":"Buscar mais"));
   button.setAttribute("aria-label",active?"Cancelar busca":"Buscar mais");
 }
@@ -548,6 +633,8 @@ function setResults(msg) {
   }
   lessonBusy(false);
   const same=msg?.automatic && msg.url===results?.url;
+  if (!same || msg.selectionId!==results?.selectionId || !msg.sitePreview?.pages.length) $("siteSearch").close();
+  $("siteNotice").hidden=true;
   const keepQueue=msg?.automatic && page==="downloads";
   const picked=same ? new Set([...chosen].map(i=>identity(results.items[i]))) : new Set();
   const preferred=new Set(same ? [...selectedSize.values()].map(i=>identity(results.items[i])) : []);
@@ -616,6 +703,10 @@ function dimensions(f) {
   return f.original ? "Original" : "";
 }
 function fileInfo(f) {
+  if (f.foundOn) {
+    const page=new URL(f.foundOn);
+    return [f.ext?.toUpperCase(),dimensions(f),f.sizeLabel,page.host+page.pathname+page.search].filter(Boolean).join(" · ");
+  }
   if (f.material) return [f.ext?.toUpperCase(),f.sizeLabel,f.button?"Botão da aula no Firefox":"Material da aula"].filter(Boolean).join(" · ");
   return [f.ext?.toUpperCase(),dimensions(f),f.banner?"Banner":f.source].filter(Boolean).join(" · ");
 }
@@ -657,7 +748,7 @@ function preview(file,target,full=false) {
       "Ao baixar, o Firefox usa o botão da aula. Mantenha a aba Materiais aberta." :
       "Prévia indisponível para este arquivo."));
   }
-  if (!src) { fallback(); return; }
+  if (!src || file.foundOn && !full) { fallback(); return; }
   const media=el(canPlay ? kind : "img");
   if (canPlay) {
     media.controls=true;
@@ -1058,7 +1149,7 @@ function render(keep=false) {
     if (query && !visibleVersions(g).some(i=>{
       const f=results.items[i];
       const host=f.url?.startsWith("http") ? new URL(f.url).hostname : new URL(results.url).hostname;
-      return searchable([f.name,f.label,f.source,f.ext,dimensions(f),host].join(" ")).includes(query);
+      return searchable([f.name,f.label,f.source,f.ext,dimensions(f),host,f.foundOn].join(" ")).includes(query);
     })) continue;
     const i=activeIndex(g);
     if (i!==undefined) buckets.get(results.items[i].material ? "material" : g.section).push(i);
@@ -1325,6 +1416,8 @@ bridge.addEventListener("message", ({data}) => {
         results.playback=data.state;
         if (data.state==="changed") {
           results.expired=true;
+          $("siteSearch").close();
+          expansion(false);
           results.searching=false;
           $("results").inert=true;
           $("viewer").close();
@@ -1342,7 +1435,8 @@ bridge.addEventListener("message", ({data}) => {
         if (page==="explore") render(true);
       }
       break;
-    case "expanding": if (results?.selectionId===data.selectionId) expansion(data.active); break;
+    case "expanding": if (results?.selectionId===data.selectionId) expansion(data.active,data.site); break;
+    case "siteProgress": siteProgress(data); break;
     case "extra": addExtra(data); break;
     case "formats": addFormats(data); break;
     case "versions": addVersions(data); break;

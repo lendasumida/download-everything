@@ -129,8 +129,8 @@ async function refreshPlayback(p) {
 function different(content) {
   if (!currentScan) return true;
   if (currentScan.items.length!==content.items.length ||
-    ["url","title","limited","documentKey","blocked","hotmart","protectedMedia"].some(k=>currentScan[k]!==content[k]) ||
-    ["limits","lessonPanel","players","streams","actions"].some(k=>JSON.stringify(currentScan[k])!==JSON.stringify(content[k]))) return true;
+    ["url","title","limited","documentKey","blocked","hotmart","protectedMedia","linksTruncated","login"].some(k=>currentScan[k]!==content[k]) ||
+    ["limits","lessonPanel","players","streams","actions","links"].some(k=>JSON.stringify(currentScan[k])!==JSON.stringify(content[k]))) return true;
   // Rows on the wire are flat. Avoid serializing two complete snapshots for
   // each play or mutation, especially galleries with inline media.
   for (let i=0;i<content.items.length;i++) {

@@ -232,15 +232,50 @@ async function runProbe(url,phase) {
       await check("Causas independentes sem bloquear filme ou anexos",()=>chosen.size===0 && shown.length===4 &&
         /proteção/.test(states()) && /acesso recusado/i.test(states()) && /tempo/i.test(states()),800);
       log("NOTICES_OK");
+    } else if (phase==="site_search"){
+      const before=jobs.length, extra=()=>results.items.filter(f=>f.expanded);
+      const fields=()=>Array.from($("sitePages").querySelectorAll("input"));
+      input(url+"/site");
+      await check("Acervo analisado",()=>results?.items.some(f=>f.name==="inicio.pdf")&&!busy);
+      click("[data-group=document] .select input");
+      click("#expandPage");
+      await check("Prévia apenas com páginas elegíveis",()=>$("siteSearch")?.open &&
+        fields().map(f=>f.value.split("/").pop()).join()==="one,two,escape,slow" && $("startSite").disabled,1800);
+      fields().slice(0,3).forEach(f=>f.click());
+      $("siteKind").value="document";
+      $("siteMin").value="1";
+      await shot("37-previa");
+      log("SITE_CHOSEN");
+      click("#startSite");
+      await check("Busca finalizada com indicação de redirecionamento",()=>
+        $("expandPage").getAttribute("aria-busy")==="false" && $("siteReport").textContent.includes("redirecionamento"),9000);
+      await check("Quatro documentos únicos, origem, tamanho e parâmetros de CDN distintos",()=>
+        extra().length===4 && extra().every(f=>f.kind==="document" && f.foundOn.includes("/site/")) &&
+        new Set(extra().filter(f=>f.url.includes("cdn.example.org")).map(f=>f.url)).size===2 &&
+        extra().some(f=>f.name==="colecao.pdf" && f.sizeLabel==="Tamanho desconhecido") &&
+        extra().some(f=>f.name==="ficha.pdf" && f.sizeLabel.includes("4 KB")) && chosen.size===1,1500);
+      await shot("38-encontrados");
+      click("#expandPage");
+      fields().at(-1).click();
+      click("#startSite");
+      await check("Cancelamento disponível",()=>$("expandPage").getAttribute("aria-busy")==="true",1300);
+      await delay(300);
+      click("#expandPage");
+      await delay(2000);
+      await check("Cancelar mantém os arquivos, seleção e fila",()=>extra().length===4 && chosen.size===1 &&
+        $("siteReport").textContent.includes("cancelada") && jobs.length===before,1000);
+      log("SITE_SEARCH_OK");
     } else if (phase==="gallery"){
       input("https://www.flickr.com/photos/nasacommons/9460188482");
       await check("Página pública do Flickr",()=>results?.url.includes("flickr.com")&&!busy,30000);
       await check("Consulta adicional disponível em página pública",()=>!$("expandPage").hidden);
       click("#expandPage");
+      if ($("siteSearch")?.open) click("#currentPage");
       await check("Busca adicional em andamento",()=>$("expandPage").getAttribute("aria-busy")==="true",2000);
       click("#expandPage");
       await check("Busca adicional cancelada",()=>$("expandPage").getAttribute("aria-busy")==="false",5500);
       click("#expandPage");
+      if ($("siteSearch")?.open) click("#currentPage");
       await check("Foto da galeria pública localizada",()=>results.items.some(f=>f.expanded && f.kind==="image" &&
         f.url.includes("staticflickr.com") && f.url.includes("9460188482")),48000);
       await check("Busca ampliada concluída e sem cópias por URL",()=>$("expandPage").getAttribute("aria-busy")==="false" &&

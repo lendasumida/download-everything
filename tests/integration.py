@@ -22,6 +22,7 @@ os.environ["SE_AVOID_STATS"] = "true"
 SLOW = bytes(range(256)) * 16384
 REQUESTS = []
 EXPORTS = []
+SITE_VISITS = []
 PAGE = """<!doctype html><html><head><meta charset=utf-8><title>Galeria de viagem</title>
 <style>.banner{height:110px;background-image:url(/panorama.svg)}.capa::before{content:'';display:block;background:url(/flores.svg)}</style></head><body>
 <img src="/serra.svg"><img src="/praia.svg"><div class="banner"></div>
@@ -132,6 +133,34 @@ class Handler(BaseHTTPRequestHandler):
         elif path=="/fixture.js":
             data,kind=(ROOT/".tools/radix-test/fixture.js").read_bytes(),"text/javascript; charset=utf-8"
         elif path=="/materiais": data,kind=LESSON,"text/html; charset=utf-8"
+        elif path=="/site":
+            data,kind=b"""<!doctype html><title>Acervo</title><a href="/inicio.pdf">Arquivo principal</a>
+            <a href="/site/one#top">Mapas</a><a href="/site/one">Mapas</a><a href="/site/two">Rotas</a>
+            <a href="/site/escape">Saida</a><a href="/site/slow">Lento</a><a href="/site#menu">Inicio</a>
+            <a href="http://localhost:PORT/site/forbidden">Outro site</a><a href="/site/account">Conta</a>
+            <a href="/site/delete?id=4">Excluir</a><a href="/site/private?token=abc">Privado</a>
+            <form action="/site/submit"><a href="/site/form">Enviar</a></form>""".replace(b"PORT",str(self.server.server_port).encode()),"text/html"
+        elif path.startswith("/site/"):
+            SITE_VISITS.append((path,"SITE_CHOSEN" in report(),any(self.headers.get(k) for k in ("Cookie","Authorization","Referer"))))
+            if path=="/site/escape":
+                self.send_response(302)
+                self.send_header("Location",BASE.replace("127.0.0.1","localhost")+"/site/forbidden")
+                self.end_headers()
+                return
+            if path=="/site/slow":
+                time.sleep(1.8)
+                data=b'<a href="/atrasado.pdf">Depois</a>'
+            elif path=="/site/one":
+                data=b"""<a href="/site">Ciclo</a><a href="/site/two">Seguinte</a><a href="/site/third">Mais</a>
+                <a href="/ficha.pdf" data-size="4096">Dados</a><a href="/pequeno.pdf" data-size="50">Menor</a>
+                <a href="https://cdn.example.org/docs/rota.pdf?id=1">Rota 1</a><video src="/aula.mp4"></video>"""
+            elif path=="/site/two":
+                data=b"""<a href="/ficha.pdf">Duplicado</a><a href="https://cdn.example.org/docs/rota.pdf?id=2">Rota 2</a>
+                <a href="/anexo" download="colecao.pdf">Colecao</a><a href="/conta/logout">Sair</a>"""
+            else:
+                self.send_error(403)
+                return
+            kind="text/html"
         elif path=="/actions":
             data,kind=b"""<!doctype html><meta charset="utf-8"><title>Arquivos</title>
               <a id="link" href="/somente.pdf">Somente um</a>
@@ -243,6 +272,9 @@ def scenario(phase):
     try:
         wait(phase.upper()+"_OK",160 if phase=="gallery" else 40)
         assert app.wait(timeout=5)==0
+        if phase=="site_search":
+            assert SITE_VISITS==[("/site/"+page,True,False) for page in ("one","two","escape","slow")], SITE_VISITS
+            print("OK  Visitas somente por escolha, sem cookies, autenticação, nova camada ou destinos externos.",flush=True)
         if phase=="gallery":
             photo=max((DATA/"downloads").rglob("*9460188482*.jpg"),key=lambda p:p.stat().st_mtime)
             info=json.loads(subprocess.check_output([str(EXE.parent/"video/ffprobe.exe"),"-v","error","-show_entries",
@@ -560,7 +592,7 @@ def media():
 if __name__=="__main__":
     parser=argparse.ArgumentParser()
     parser.add_argument("--release",action="store_true",help="Use the separately staged static probe under target/isolated release")
-    parser.add_argument("mode",choices=["manual","firefox","media","notices","materials","gallery","panels","retry","radix","playback","manual_late","actions","design","all"],default="all",nargs="?")
+    parser.add_argument("mode",choices=["manual","firefox","media","notices","materials","gallery","panels","retry","radix","playback","manual_late","actions","site_search","design","all"],default="all",nargs="?")
     mode=parser.parse_args().mode
     LOG.write_text("",encoding="utf-8")
     (DATA/"sem-integracao").unlink(missing_ok=True)
@@ -573,6 +605,7 @@ if __name__=="__main__":
         if mode in ("notices","all"): scenario("notices")
         if mode in ("design","all"): scenario("design")
         if mode=="gallery": scenario("gallery")
+        if mode in ("site_search","all"): scenario("site_search")
         if mode in ("manual_late","all"): scenario("manual_late")
         if mode in ("manual","all"): manual()
         if mode in ("panels","all"): panels()

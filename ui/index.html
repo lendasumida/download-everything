@@ -111,6 +111,11 @@
           <button id="useFirefox" class="linkBtn" hidden>Usar aba do Firefox</button>
           <button id="hotmartHelp" class="linkBtn" aria-haspopup="dialog" hidden>Opções da Hotmart</button>
         </div>
+        <div id="siteNotice" class="notice" hidden>
+          <i data-icon="scan-search"></i><span id="siteReport" role="status"></span>
+          <button class="linkBtn" id="showExtra" hidden>Ver resultados</button>
+          <button class="iconBtn" id="hideSite" aria-label="Fechar resumo"><i data-icon="x"></i></button>
+        </div>
         <div id="workspace">
           <div id="results" tabindex="0" aria-label="Arquivos encontrados"></div>
           <div id="emptyFilter" class="center" hidden><i data-icon="search"></i><h2>Nenhum arquivo encontrado</h2><p id="noResults"></p><button class="outline" id="reset">Limpar filtros</button></div>
@@ -171,6 +176,28 @@
     </ol>
     <div class="notice"><i data-icon="info"></i><span>Esta versão de teste precisa ser carregada de novo se você reiniciar o Firefox. Janelas privativas ficam de fora.</span></div>
     <div class="actions"><button class="primary close">Entendi</button></div>
+  </dialog>
+  <dialog id="siteSearch" aria-labelledby="siteTitle" aria-describedby="siteHint">
+    <button class="iconBtn close" aria-label="Fechar"><i data-icon="x"></i></button>
+    <h2 id="siteTitle">Buscar mais</h2>
+    <p id="siteHint">Escolha até cinco páginas do mesmo site. A busca lê só os links marcados, sem usar seu login, e pausa o acompanhamento da aba.</p>
+    <div class="siteHead"><strong id="siteDomain"></strong><small id="siteCount" role="status"></small></div>
+    <div id="sitePages" role="group" aria-labelledby="siteDomain"></div>
+    <small id="siteExcluded"></small>
+    <div class="siteFilters">
+      <label>Tipo de arquivo<select id="siteKind">
+        <option value="">Todos os tipos</option><option value="image">Imagens</option>
+        <option value="video">Vídeos</option><option value="audio">Áudios</option>
+        <option value="document">Documentos</option><option value="archive">Compactados</option>
+        <option value="subtitle">Legendas</option><option value="other">Outros arquivos</option>
+      </select></label>
+      <label>Tamanho mínimo (KB)<input id="siteMin" type="number" value="0" min="0" max="999999999" step="1"></label>
+    </div>
+    <label class="check"><input type="checkbox" id="unknownSize" checked>Incluir arquivos com tamanho desconhecido</label>
+    <div class="actions">
+      <button class="outline" id="currentPage">Só esta página</button>
+      <button class="primary" id="startSite" disabled>Buscar nas páginas</button>
+    </div>
   </dialog>
   <dialog id="diagnostic" aria-labelledby="diagnosticTitle">
     <button class="iconBtn close" aria-label="Fechar"><i data-icon="x"></i></button>
