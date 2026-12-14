@@ -177,6 +177,12 @@ fn canonical(input: &str, stream: bool) -> Option<Source> {
     })
 }
 
+/// An embedded provider returns HTML by design. A playlist returning HTML
+/// instead of HLS/DASH is not a provider page.
+pub fn player_page(url: &str) -> bool {
+    canonical(url, false).is_some_and(|source| !matches!(source.provider, "HLS" | "DASH"))
+}
+
 pub fn standalone(url: &str) -> bool {
     canonical(url, false).is_some()
 }

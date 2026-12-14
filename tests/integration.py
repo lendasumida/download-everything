@@ -127,7 +127,19 @@ class Handler(BaseHTTPRequestHandler):
         path = urlsplit(self.path).path
         name = path.split("/")[-1]
         kind = "application/octet-stream"
-        if path=="/pagina": data,kind=PAGE,"text/html; charset=utf-8"
+        if path=="/pagina":
+            data,kind=PAGE,"text/html; charset=utf-8"
+            if urlsplit(self.path).query=="outra":
+                data+=b'<script>fetch("/inicio-da-rede")</script>'
+        elif path=="/inicio-da-rede":
+            data=b"cabecalho do exemplo"
+            self.send_response(200)
+            self.send_header("Content-Type","application/octet-stream")
+            self.send_header("Content-Disposition",'attachment; filename="precoce.xlsx"')
+            self.send_header("Content-Length",str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
         elif path=="/materiais" and urlsplit(self.path).query=="radix":
             data,kind=b'<!doctype html><meta charset=utf-8><title>Radix</title><main id="root"></main><script src="/fixture.js"></script>',"text/html; charset=utf-8"
         elif path=="/fixture.js":
@@ -215,6 +227,10 @@ class Handler(BaseHTTPRequestHandler):
             data,kind=b'<html><body><a download href="/quadro.epub">Livro</a></body></html>',"text/html"
         elif path=="/manifest.mpd" or (name.startswith(("chunk-stream","init-stream")) and name.endswith(".m4s")):
             data,kind=(DATA/name).read_bytes(),("application/dash+xml" if path=="/manifest.mpd" else "video/iso.segment")
+        elif path=="/vimeo":
+            # Public Vimeo Player SDK example. No playback or download is started.
+            data,kind=b"""<!doctype html><meta charset="utf-8"><title>Vimeo Player</title>
+              <iframe src="https://player.vimeo.com/video/76979871" title="Vimeo"></iframe>""","text/html"
         elif path=="/aviso":
             # The iframe uses srcdoc. No Hotmart or third-party request is issued.
             data,kind=b"""<!doctype html><html lang="pt-BR"><title>Aula de teste</title>
@@ -270,7 +286,7 @@ def run(phase):
 def scenario(phase):
     app=run(phase)
     try:
-        wait(phase.upper()+"_OK",160 if phase=="gallery" else 40)
+        wait(phase.upper()+"_OK",160 if phase in ("gallery","vimeo") else 40)
         assert app.wait(timeout=5)==0
         if phase=="site_search":
             assert SITE_VISITS==[("/site/"+page,True,False) for page in ("one","two","escape","slow")], SITE_VISITS
@@ -592,7 +608,7 @@ def media():
 if __name__=="__main__":
     parser=argparse.ArgumentParser()
     parser.add_argument("--release",action="store_true",help="Use the separately staged static probe under target/isolated release")
-    parser.add_argument("mode",choices=["manual","firefox","media","notices","materials","gallery","panels","retry","radix","playback","manual_late","actions","site_search","design","all"],default="all",nargs="?")
+    parser.add_argument("mode",choices=["manual","firefox","media","vimeo","notices","materials","gallery","panels","retry","radix","playback","manual_late","actions","site_search","design","all"],default="all",nargs="?")
     mode=parser.parse_args().mode
     LOG.write_text("",encoding="utf-8")
     (DATA/"sem-integracao").unlink(missing_ok=True)
@@ -616,6 +632,7 @@ if __name__=="__main__":
         if mode in ("actions","all"): firefox(actions=True)
         if mode in ("firefox","all"): firefox()
         if mode=="media": media()
+        if mode=="vimeo": scenario("vimeo")
     finally:
         print(report(),flush=True)
         if (DATA/"fatal.txt").exists(): print((DATA/"fatal.txt").read_text(encoding="utf-8"))

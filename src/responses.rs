@@ -7,6 +7,7 @@ use std::collections::{HashMap, HashSet};
 #[derive(Debug, PartialEq, Eq)]
 enum Hint {
     Ignore,
+    Html,
     Manifest,
     File {
         kind: &'static str,
@@ -48,7 +49,7 @@ fn classify(url: &url::Url, mime: &str, disposition: &str) -> Option<Hint> {
         return None;
     }
     if matches!(mime.as_str(), "text/html" | "application/xhtml+xml") {
-        return Some(Hint::Ignore);
+        return Some(Hint::Html);
     }
     let by_mime = mime_ext(&mime).unwrap_or_default();
     if matches!(by_mime, "m3u8" | "mpd") || matches!(extension(path).as_str(), "m3u8" | "mpd") {
@@ -94,7 +95,7 @@ fn classify(url: &url::Url, mime: &str, disposition: &str) -> Option<Hint> {
 impl Hint {
     fn priority(&self) -> u8 {
         match self {
-            Self::Ignore => 0,
+            Self::Ignore | Self::Html => 0,
             Self::Manifest
             | Self::File {
                 attachment: true, ..
@@ -130,7 +131,9 @@ impl Responses {
         let url = String::from(url);
         if let Some(i) = self.positions.get(&url) {
             let prev = &mut self.entries[*i].1;
-            if *prev == hint || matches!(prev, Hint::Manifest) && !matches!(hint, Hint::Ignore) {
+            if *prev == hint
+                || matches!(prev, Hint::Manifest) && !matches!(hint, Hint::Ignore | Hint::Html)
+            {
                 return;
             }
             *prev = hint;
@@ -169,16 +172,23 @@ impl Responses {
         // WebView2 supplies no frame ID for this callback. Never infer which
         // of several media elements owns an unrelated response.
         let excluded = |url: &str| {
-            self.positions
-                .get(url)
-                .is_some_and(|i| matches!(self.entries[*i].1, Hint::Ignore | Hint::Manifest))
+            self.positions.get(url).is_some_and(|i| {
+                matches!(
+                    self.entries[*i].1,
+                    Hint::Ignore | Hint::Html | Hint::Manifest
+                )
+            })
         };
         scan.items.retain(|f| f.kind == "page" || !excluded(&f.url));
         scan.streams.retain(|s| {
             !self
                 .positions
                 .get(s)
-                .is_some_and(|i| matches!(self.entries[*i].1, Hint::Ignore))
+                .is_some_and(|i| match self.entries[*i].1 {
+                    Hint::Ignore => true,
+                    Hint::Html => !crate::video::player_page(s),
+                    _ => false,
+                })
         });
         let indexes: HashMap<_, _> = scan
             .items
@@ -196,7 +206,7 @@ impl Responses {
         };
         for (url, hint) in &self.entries {
             match hint {
-                Hint::Ignore => (),
+                Hint::Ignore | Hint::Html => (),
                 Hint::Manifest => {
                     if (!scan.players.is_empty() && !bound(url))
                         || scan.protected_media
@@ -281,6 +291,26 @@ impl Responses {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn keep_player_html_as_a_source_but_never_as_a_direct_file() {
+        let mut net = Responses::default();
+        let embedded = "https://player.vimeo.com/video/76979871";
+        let fake = "https://login.test/media.m3u8";
+        let mut scan = Scan::default();
+        for address in [embedded, fake] {
+            net.observe(address, "text/html; charset=utf-8", "");
+            scan.streams.push(address.to_string());
+            scan.items.push(Media {
+                kind: "video".into(),
+                url: address.to_string(),
+                ..Default::default()
+            });
+        }
+        net.reconcile(&mut scan);
+        assert!(scan.items.is_empty());
+        assert_eq!(scan.streams, [embedded]);
+    }
+
     #[test]
     fn classifies_network_once_and_retains_priority() {
         let mut net = Responses::default();

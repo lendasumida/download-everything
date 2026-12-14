@@ -114,11 +114,8 @@
       return u.href;
     } catch { return ""; }
   }
-  function player(value,base) {
-    const href=absolute(value,base);
-    if (!href) return false;
-    const u=new URL(href);
-    const supported=/(^|\.)(?:youtube\.com|youtube-nocookie\.com|youtu\.be)$/.test(u.hostname) &&
+  function providerPage(u) {
+    return /(^|\.)(?:youtube\.com|youtube-nocookie\.com|youtu\.be)$/.test(u.hostname) &&
       (u.pathname==="/watch" || /^\/(?:embed|shorts|live)\//.test(u.pathname) || u.hostname==="youtu.be") ||
       /(^|\.)vimeo\.com$/.test(u.hostname) && /^\/(?:video\/)?\d+/.test(u.pathname) ||
       /(^|\.)dailymotion\.com$/.test(u.hostname) && /^\/(?:embed\/)?(?:video|player)\//.test(u.pathname) ||
@@ -127,6 +124,12 @@
       /(^|\.)(?:loom\.com|streamable\.com|mixcloud\.com|ted\.com|rumble\.com|vidyard\.com|tiktok\.com)$/.test(u.hostname)
         && /^\/(?:embed|e|watch|widget|talks|share)\//.test(u.pathname) ||
       u.hostname==="players.brightcove.net" && /\/index\.html$/i.test(u.pathname);
+  }
+  function player(value,base) {
+    const href=absolute(value,base);
+    if (!href) return false;
+    const u=new URL(href);
+    const supported=providerPage(u);
     if (/(^|\.)hotmart(?:player)?\.(com|com\.br|video)$/.test(u.hostname)) hotmart=true;
     const manifest=/\.(?:m3u8|mpd)$/i.test(u.pathname);
     if (supported || manifest) stream(href,manifest?5:2);
@@ -574,7 +577,7 @@
         const hint=({img:"image",image:"image",video:"video",audio:"audio",script:"script",track:"subtitle"})[entry.initiatorType];
         if (entry.contentType && html(entry.contentType)) {
           if (entry.name!==doc.URL) list.delete(entry.name);
-          streams.delete(entry.name);
+          if (streams.has(entry.name) && !providerPage(new URL(entry.name))) streams.delete(entry.name);
           continue;
         }
         const response=entry.contentType && classifyResponse({url:entry.name,mime:entry.contentType});

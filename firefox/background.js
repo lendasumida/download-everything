@@ -37,13 +37,19 @@ function changed(id) {
 }
 const {classifyResponse,html}=globalThis.__deFiles;
 function observe(r) {
+  if (r.tabId!==watched || !connected || !watching() || r.incognito || r.method!=="GET" || r.url.length>8192) return;
   const frameId=r.frameId??0, doc=documents.get(frameId);
-  if (!doc || doc.id && r.documentId && doc.id!==r.documentId ||
-      r.documentUrl && r.documentUrl.split("#")[0]!==doc.url.split("#")[0]) return;
+  if (doc) {
+    if (doc.id && r.documentId && doc.id!==r.documentId ||
+        r.documentUrl && r.documentUrl.split("#",1)[0]!==doc.url.split("#",1)[0]) return;
+  } else if (!r.documentId || !/^https?:\/\//.test(r.documentUrl) || r.documentUrl.length>8192 ||
+      r.type==="main_frame" || r.type==="sub_frame") return;
   const key=frameId+"|"+r.url;
-  if (!watching() || !connected || r.incognito || r.tabId!==watched || r.method!=="GET" || r.url.length>8192) return;
+  // During navigation only Firefox knows the document identity. Keep metadata
+  // provisional until the isolated scan confirms both its UUID and route.
+  const stamp=doc ? {documentKey:doc.key} : {earlyId:r.documentId,earlyUrl:r.documentUrl};
   if (r.statusCode===401 || r.statusCode===403) {
-    if (currentScan?.players?.some(p=>p.frameId===frameId && p.sources.includes(r.url))) {
+    if (doc && currentScan?.players?.some(p=>p.frameId===frameId && p.sources.includes(r.url))) {
       responses.put(key,{url:r.url,status:r.statusCode,frameId,documentKey:doc.key},7);
       changed(r.tabId);
     }
@@ -58,16 +64,16 @@ function observe(r) {
   if (!record) {
     const htmlPage=html(mime) && !["main_frame","sub_frame"].includes(r.type);
     if (htmlPage || disposition && /filename/i.test(disposition) || /(?:mp2t|iso\.segment)/i.test(mime)) {
-      if (!prior?.rejected && responses.put(key,{url:r.url,rejected:true,frameId,documentKey:doc.key},prior?7:1)) changed(r.tabId);
+      if (!prior?.rejected && responses.put(key,{url:r.url,rejected:true,frameId,...stamp},prior?7:1) && doc) changed(r.tabId);
     }
     return;
   }
   const {kind,ext,stream,filename:attachment}=record;
   if (prior?.stream && !stream || prior?.kind===kind && prior.ext===ext && prior.attachment===attachment && prior.stream===stream) return;
   const active=(stream || kind==="video") && currentScan?.players?.some(p=>p.frameId===frameId && p.playing && p.sources.includes(r.url));
-  if (!responses.put(key,{url:r.url,kind,ext,attachment:attachment.slice(0,200),stream,frameId,documentKey:doc.key},
+  if (!responses.put(key,{url:r.url,kind,ext,attachment:attachment.slice(0,200),stream,frameId,...stamp},
     Math.max(rank(kind,attachment,stream,active),responses.sizes.get(key)?.rank||0))) return;
-  if (stream || kind==="video" || kind==="audio" || attachment || ["document","archive","subtitle"].includes(kind) || following && r.type==="xmlhttprequest") changed(r.tabId);
+  if (doc && (stream || kind==="video" || kind==="audio" || attachment || ["document","archive","subtitle"].includes(kind) || following && r.type==="xmlhttprequest")) changed(r.tabId);
 }
 browser.webRequest.onResponseStarted.addListener(observe,{urls:origins},["responseHeaders"]);
 function collect(frames) {

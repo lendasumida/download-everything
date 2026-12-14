@@ -864,9 +864,12 @@ function syncInspector() {
   let index;
   if (wideScreen.matches && results) {
     for (const [key,group] of groups) {
-      if (!group.open) continue;
+      // Player and export notices have no selectable files. They must not
+      // suppress the preview for the first real image in the list.
+      if (!group.open || !group.indexes.length) continue;
       if (sideKey===undefined) {
-        if (key==="image" || key==="banner") index=group.indexes[0];
+        const first=group.indexes[0];
+        if ((key==="image" || key==="banner") && !results.items[first].foundOn) index=first;
         break;
       }
       const found=group.indexes.find(i=>byIndex.get(i)?.key===sideKey && results.items[i].kind==="image");

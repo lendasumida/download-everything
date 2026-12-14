@@ -141,6 +141,23 @@ function different(content) {
   return false;
 }
 
+function bindResponses(frames) {
+  documents.clear();
+  for (const f of frames) if (f.result?.documentKey)
+    documents.set(f.frameId,{key:f.result.documentKey,url:f.result.url,id:f.documentId});
+  let early=false;
+  for (const [key,r] of responses) {
+    const doc=documents.get(r.frameId);
+    if (doc && r.earlyId && r.earlyId===doc.id && r.earlyUrl===doc.url) {
+      r.documentKey=doc.key;
+      delete r.earlyId;
+      delete r.earlyUrl;
+      early=true;
+    } else if (!doc || doc.key!==r.documentKey) responses.delete(key);
+  }
+  return early;
+}
+
 // Cache only response metadata from the same document as the script. Filter
 // once more in the isolated world if an iframe navigated between injections.
 async function inspectFrames(tabId,watch) {
@@ -163,10 +180,7 @@ async function inspectFrames(tabId,watch) {
   const frames=await browser.scripting.executeScript({target,files}).catch(()=>
     browser.scripting.executeScript({target:{tabId},files}));
   if (watch && watched===tabId && watching()) {
-    documents.clear();
-    for (const f of frames) if (f.result?.documentKey)
-      documents.set(f.frameId,{key:f.result.documentKey,url:f.result.url,id:f.documentId});
-    for (const [key,r] of responses) if (documents.get(r.frameId)?.key!==r.documentKey) responses.delete(key);
+    if (bindResponses(frames)) changed(tabId);
     await browser.scripting.executeScript({target,files:["watch.js"]}).catch(()=>{});
     if (watched!==tabId || !watching()) browser.tabs.sendMessage(tabId,{type:"unwatch"}).catch(()=>{});
   }

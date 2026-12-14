@@ -291,6 +291,16 @@ async function runProbe(url,phase) {
       click(".cardFoot button");
       await check("Download da nova foto na fila do Windows",()=>jobs.some(j=>j.state==="done"&&j.name.includes("9460188482")&&j.source==="windows"),42000);
       log("GALLERY_OK");
+    } else if(phase==="vimeo"){
+      const initial=jobs.length;
+      input(url+"/vimeo");
+      await check("Player incorporado da demonstração do Vimeo",()=>results?.url.endsWith("/vimeo") &&
+        (results.players?.length || results.items.some(f=>f.source==="Vimeo")),26000);
+      await check("Consulta de formatos encerrada",()=>!results.searching,90000);
+      const video=results.items.filter(f=>f.source==="Vimeo" && f.kind==="video" && f.format);
+      log("Vimeo · "+video.length+" opções · "+results.players.map(p=>p.outcome).join(","));
+      await check("Qualidades do Vimeo sem enfileirar download",()=>video.length>0 && initial===jobs.length,1200);
+      log("VIMEO_OK");
     } else if(phase==="media"){
       bridge.addEventListener("message",({data})=>{if(data.type==="error") log("ERRO "+data.message);});
       input(url+"/lista.m3u8");
@@ -535,6 +545,8 @@ async function runProbe(url,phase) {
       await check("Troca para Descrição respeitada no acompanhamento",()=>results.items.every(f=>!f.button || !f.name.includes("OVERCOME")),13000);
       log("DESCRICAO_PRESERVADA");
       await check("Galeria atualizada ao navegar",()=>results?.automatic && results.url.endsWith("?outra"),16000);
+      await check("Anexo recebido antes da primeira leitura da página",()=>results.items.some(f=>
+        f.url.endsWith("/inicio-da-rede") && f.name==="precoce.xlsx" && f.kind==="document"),6000);
       log("ALTERAR");
       await check("Atualização após expandir uma imagem",()=>results.items.some(f=>f.name==="original-2000x1500.svg"),18000);
       await check("Resposta sem extensão reconhecida pelo MIME",()=>results.items.some(f=>f.url.endsWith("/arquivo")&&f.ext==="pdf"&&f.kind==="document"),12000);

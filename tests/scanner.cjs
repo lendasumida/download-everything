@@ -10,14 +10,19 @@ function node(localName,attrs,props={}) {
   return {localName,id:"",getAttribute:k=>attrs[k]??null,hasAttribute:k=>k in attrs,
     closest:()=>null,querySelector:()=>null,querySelectorAll:()=>[],...props};
 }
-function collect(url,nodes,scripts=[],responses=[]) {
+function collect(url,nodes,scripts=[],responses=[],resources=[]) {
   const document={URL:url,baseURI:url,contentType:"text/html",title:"Demo",querySelectorAll:()=>nodes,
     scripts:scripts.map(textContent=>({textContent}))};
-  const window={document,getComputedStyle:()=>({backgroundImage:"none",content:"none"}),performance:{getEntriesByType:()=>[]}};
+  const window={document,getComputedStyle:()=>({backgroundImage:"none",content:"none"}),performance:{getEntriesByType:()=>resources}};
   return runInNewContext(scan,{document,window,location:new URL(url),URL,__deResponseTypes:responses},{timeout:2000});
 }
 module.exports={node,collect};
 if (require.main===module) {
+const vimeo="https://player.vimeo.com/video/76979871", fake="https://login.test/playlist.m3u8";
+const embeddedPage=collect(source,[node("iframe",{src:vimeo}),node("iframe",{src:fake})],[],[],
+  [vimeo,fake].map(name=>({name,initiatorType:"iframe",contentType:"text/html"})));
+assert.deepEqual(Array.from(embeddedPage.streams),[vimeo]);
+assert(!embeddedPage.items.some(i=>i.kind==="video"));
 const anchor=node("a",{href:source});
 const image=node("img",{src:small,alt:"Como escolher o container certo"},{
   clientWidth:540,naturalWidth:638,naturalHeight:480,currentSrc:small,

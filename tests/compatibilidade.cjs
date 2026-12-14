@@ -59,6 +59,29 @@ function entry(url,type="image/jpeg"){
   return {url,method:"GET",type:"xmlhttprequest",tabId:1,frameId:0,documentUrl:page,statusCode:200,
     responseHeaders:[{name:"Content-Type",value:type}]};
 }
+function earlyResponses() {
+  const api=extension(), url="https://cdn.test/early",origin="https://aula.test/frame";
+  const response={...entry(url,"application/pdf"),frameId:9,documentId:"uuid-a",documentUrl:origin};
+  api.observe({...response,tabId:5});
+  api.observe({...response,documentId:undefined});
+  api.observe({...response,incognito:true});
+  assert.equal(api.responses.size,0,"nenhum dado antecipado sem autorização e identificador");
+  api.observe(response);
+  assert.equal(api.responses.size,1,"resposta antecipada retida apenas até a identificação da página");
+  const frame={frameId:9,documentId:"uuid-a",result:{url:origin,documentKey:"k"}};
+  api.bindResponses([{...frame,documentId:"uuid-b"}]);
+  assert.equal(api.responses.size,0,"outro documento na mesma URL");
+  api.bindResponses([]);
+  api.observe(response);
+  api.bindResponses([{...frame,result:{url:origin+"?aula=2",documentKey:"new"}}]);
+  assert.equal(api.responses.size,0,"mesmo documento após mudança de rota");
+  api.bindResponses([]);
+  api.observe(response);
+  assert(api.bindResponses([frame]));
+  const first=[...api.responses.values()][0];
+  assert.equal(first.documentKey,"k");
+  assert(!api.bindResponses([frame]),"só agenda a primeira leitura complementar");
+}
 function lateManifestAfterImages(reverse) {
   const api=extension();
   const rows=Array.from({length:900},(_,i)=>entry("https://cdn.test/img/"+i));
@@ -186,6 +209,7 @@ async function observeAnchors(){
 }
 async function main(){
   await observeAnchors();
+  earlyResponses();
   manifestOverridesDomHint();
   extensionlessFiles();
   for (const reverse of [false,true]) {
