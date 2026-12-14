@@ -37,6 +37,8 @@ fn main() {
         "file-types.js",
         "lesson.js",
         "materials.js",
+        "menus.js",
+        "actions.js",
         "scan.js",
         "watch.js",
         "icon.svg",

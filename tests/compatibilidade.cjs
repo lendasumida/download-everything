@@ -163,7 +163,29 @@ function extensionlessFiles(){
     assert(![...api.responses.values()].some(r=>r.url===src&&r.kind==="video"));
   }
 }
+async function observeAnchors(){
+  let records,requested=0;
+  const ignore=()=>{};
+  const ctx={location:new URL(page),__deDocument:{url:page,id:"doc",encrypted:new WeakSet()},URL,
+    browser:{runtime:{sendMessage:async()=>"follow",onMessage:{addListener:ignore}}},
+    document:{hidden:false,addEventListener:ignore,querySelectorAll:()=>[]},window:{addEventListener:ignore},
+    MutationObserver:class {constructor(callback){records=callback;}observe(){}},
+    setTimeout:()=>++requested,clearTimeout:ignore
+  };
+  runInNewContext(source("file-types.js")+"\n"+source("watch.js"),ctx);
+  await Promise.resolve();
+  function anchor(href){
+    const el={nodeType:1,localName:"a",href,getAttribute:k=>k==="href"?href:null,hasAttribute:k=>k==="href",
+      matches:s=>s.includes("a[href"),querySelector:()=>null,querySelectorAll:()=>[]};
+    records([{type:"attributes",target:el,attributeName:"href"}]);
+  }
+  anchor("https://pagina.test/ajuda");
+  assert.equal(requested,0,"navegação comum não provoca nova leitura");
+  anchor("https://pagina.test/amostra.pdf");
+  assert.equal(requested,1,"arquivo inserido no href requer leitura");
+}
 async function main(){
+  await observeAnchors();
   manifestOverridesDomHint();
   extensionlessFiles();
   for (const reverse of [false,true]) {

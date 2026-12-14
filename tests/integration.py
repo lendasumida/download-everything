@@ -21,6 +21,7 @@ DATA.mkdir(exist_ok=True)
 os.environ["SE_AVOID_STATS"] = "true"
 SLOW = bytes(range(256)) * 16384
 REQUESTS = []
+EXPORTS = []
 PAGE = """<!doctype html><html><head><meta charset=utf-8><title>Galeria de viagem</title>
 <style>.banner{height:110px;background-image:url(/panorama.svg)}.capa::before{content:'';display:block;background:url(/flores.svg)}</style></head><body>
 <img src="/serra.svg"><img src="/praia.svg"><div class="banner"></div>
@@ -109,6 +110,18 @@ def archive(folder):
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self,*args): pass
+    def do_POST(self):
+        if self.path!="/gerar":
+            self.send_error(405)
+            return
+        EXPORTS.append(1)
+        payload=b"example,values\\n1,2"
+        self.send_response(200)
+        self.send_header("Content-Type","application/octet-stream")
+        self.send_header("Content-Disposition",'attachment; filename="exportacao.csv"')
+        self.send_header("Content-Length",str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
     def do_GET(self):
         path = urlsplit(self.path).path
         name = path.split("/")[-1]
@@ -119,6 +132,16 @@ class Handler(BaseHTTPRequestHandler):
         elif path=="/fixture.js":
             data,kind=(ROOT/".tools/radix-test/fixture.js").read_bytes(),"text/javascript; charset=utf-8"
         elif path=="/materiais": data,kind=LESSON,"text/html; charset=utf-8"
+        elif path=="/actions":
+            data,kind=b"""<!doctype html><meta charset="utf-8"><title>Arquivos</title>
+              <a id="link" href="/somente.pdf">Somente um</a>
+              <p id="trecho"><a href="/a.zip">Parte inicial</a><span id="texto"> Intervalo selecionado </span><a href="/b.mp3">Parte final</a></p>
+              <a href="/outro.zip">Fora</a><a href="/perfil">Minha conta</a>
+              <button id="ambiguous">Download</button><button>Continuar</button>
+              <form method="post" action="/gerar" target="gerador"><input name="f" type="hidden" value="csv">
+                <button id="exportar">Exportar CSV</button></form>
+              <iframe name="gerador"></iframe>
+              <script>window.presses=0;document.addEventListener("click",()=>window.presses++)</script>""","text/html"
         elif path=="/delayed":
             data,kind=b"""<!doctype html><meta charset=utf-8><title>Loading test</title>
             <a href="/antes.pdf">Antes</a>
@@ -293,7 +316,19 @@ def permission_dialog(browser, ok):
     WebDriverWait(browser,8).until(lambda b:len(b.window_handles)==1)
     browser.switch_to.window(home)
 
-def firefox(materials=False, retry=False, radix=False, playback=False):
+def menu_action(browser,target,title):
+    from selenium.webdriver.common.action_chains import ActionChains
+    from selenium.webdriver.support.ui import WebDriverWait
+    ActionChains(browser).context_click(browser.find_element("id",target)).perform()
+    with browser.context(browser.CONTEXT_CHROME):
+        WebDriverWait(browser,5).until(lambda b:b.execute_script("""
+            const menu=document.getElementById('contentAreaContextMenu');
+            const item=[...menu.querySelectorAll('menuitem')].find(e=>e.label===arguments[0] && !e.hidden && !e.disabled);
+            if(!item)return false;
+            item.doCommand();menu.hidePopup();return true;
+        """,title))
+
+def firefox(materials=False, retry=False, radix=False, playback=False, actions=False):
     prior=DATA/"historico.json"
     if prior.is_file():
         records=json.loads(prior.read_text(encoding="utf-8"))
@@ -302,7 +337,7 @@ def firefox(materials=False, retry=False, radix=False, playback=False):
     from selenium.webdriver.common.keys import Keys
     dest=DATA/("firefox-"+str(time.time_ns()))
     dest.mkdir()
-    phase="playback" if playback else "radix" if radix else "retry" if retry else "materials" if materials else "firefox"
+    phase="actions" if actions else "playback" if playback else "radix" if radix else "retry" if retry else "materials" if materials else "firefox"
     if radix:
         subprocess.run(["node",str(ROOT/"tests/support/bundle-radix.cjs")],cwd=ROOT,check=True)
     app=run(phase)
@@ -313,7 +348,7 @@ def firefox(materials=False, retry=False, radix=False, playback=False):
         print("Firefox",browser.capabilities["browserVersion"],flush=True)
         addon=DATA/"Firefox/Download-Everything.zip"
         print("Extensão",browser.install_web_extension(str(addon),permanent=False),flush=True)
-        browser.get(BASE+("/playback" if playback else "/materiais?radix" if radix else "/materiais?retry" if retry else "/materiais" if materials else "/pagina"))
+        browser.get(BASE+("/actions" if actions else "/playback" if playback else "/materiais?radix" if radix else "/materiais?retry" if retry else "/materiais" if materials else "/pagina"))
         if playback:
             from selenium.webdriver.support.ui import WebDriverWait
             WebDriverWait(browser,9).until(lambda b:b.execute_script("const v=document.querySelector('video');return !v.paused && v.readyState>=2"))
@@ -331,6 +366,36 @@ def firefox(materials=False, retry=False, radix=False, playback=False):
         with browser.context(browser.CONTEXT_CHROME):
             ActionChains(browser).key_down(Keys.ALT).key_down(Keys.SHIFT).send_keys('d').key_up(Keys.SHIFT).key_up(Keys.ALT).perform()
         time.sleep(1.3)
+        if actions:
+            wait("REVELAR",16)
+            assert browser.execute_script("return window.presses")==0 and not EXPORTS
+            from selenium.webdriver.support.ui import WebDriverWait
+            WebDriverWait(browser,8).until(lambda b:b.execute_script("return document.activeElement.id==='exportar'"))
+            assert not EXPORTS and browser.execute_script("return window.presses")==0
+            browser.find_element("id","exportar").click()
+            wait("MENU_LINK",16)
+            assert EXPORTS==[1] and browser.execute_script("return window.presses")==1
+            menu_action(browser,"link","Analisar este link")
+            wait("MENU_SELECAO",14)
+            browser.execute_script("""
+              const a=document.querySelectorAll('#trecho a'),range=document.createRange();
+              range.setStart(a[0].firstChild,3);range.setEnd(a[1].firstChild,4);
+              getSelection().removeAllRanges();getSelection().addRange(range);
+            """)
+            menu_action(browser,"texto","Analisar seleção")
+            wait("FECHAR_CONTEXTO",12)
+            original=browser.current_window_handle
+            browser.switch_to.new_window("tab")
+            fallback=browser.current_window_handle
+            browser.get(BASE+"/actions?outra")
+            browser.switch_to.window(original)
+            browser.close()
+            browser.switch_to.window(fallback)
+            wait("ACTIONS_OK",12)
+            assert app.wait(timeout=8)==0
+            assert browser.execute_script("return window.presses")==0 and EXPORTS==[1]
+            assert len(list(dest.glob("exportacao*.csv")))==1
+            return
         if playback:
             wait("NEGAR_QUADRO",15)
             permission_dialog(browser,False)
@@ -495,7 +560,7 @@ def media():
 if __name__=="__main__":
     parser=argparse.ArgumentParser()
     parser.add_argument("--release",action="store_true",help="Use the separately staged static probe under target/isolated release")
-    parser.add_argument("mode",choices=["manual","firefox","media","notices","materials","gallery","panels","retry","radix","playback","manual_late","design","all"],default="all",nargs="?")
+    parser.add_argument("mode",choices=["manual","firefox","media","notices","materials","gallery","panels","retry","radix","playback","manual_late","actions","design","all"],default="all",nargs="?")
     mode=parser.parse_args().mode
     LOG.write_text("",encoding="utf-8")
     (DATA/"sem-integracao").unlink(missing_ok=True)
@@ -515,6 +580,7 @@ if __name__=="__main__":
         if mode in ("retry","all"): firefox(retry=True)
         if mode in ("radix","all"): firefox(radix=True)
         if mode in ("playback","all"): firefox(playback=True)
+        if mode in ("actions","all"): firefox(actions=True)
         if mode in ("firefox","all"): firefox()
         if mode=="media": media()
     finally:

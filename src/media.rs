@@ -212,7 +212,15 @@ pub struct Limits {
 
 #[derive(Default, Deserialize, Serialize, Debug)]
 #[serde(default, rename_all = "camelCase")]
+pub struct SiteAction {
+    pub title: String,
+}
+
+#[derive(Default, Deserialize, Serialize, Debug)]
+#[serde(default, rename_all = "camelCase")]
 pub struct Scan {
+    pub actions: Vec<SiteAction>,
+    pub context: String,
     pub url: String,
     pub title: String,
     pub scan_id: Option<String>,
@@ -419,6 +427,21 @@ impl Scan {
             "Não consegui ler esta página. Tente pela extensão do Firefox."
         );
         self.title = self.title.chars().take(250).collect();
+        if self.scan_id.is_none() || !matches!(self.context.as_str(), "link" | "selection") {
+            self.context.clear();
+        }
+        if self.scan_id.is_none() || !self.context.is_empty() {
+            self.actions.clear();
+        }
+        self.actions.truncate(24);
+        for action in &mut self.actions {
+            action.title = action
+                .title
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(90)
+                .collect();
+        }
         if self.scan_id.is_none() {
             self.lesson_panel = None;
         } else if let Some(panel) = self.lesson_panel.as_mut() {

@@ -14,7 +14,14 @@
         ids:new WeakMap(),serial:0,encrypted:new WeakSet()};
     }
   }
-  materials?.begin();
+  const context=extension ? globalThis.__deScope : null;
+  if (extension) delete globalThis.__deScope;
+  const controls=extension && !context && !materials && globalThis.__deSiteActions;
+  const actions=[];
+  if (!context) {
+    materials?.begin();
+    if (controls) controls.begin();
+  }
   const {Inventory,rank}=globalThis.__deLimits;
   const list=new Inventory(4000,6500000), streams=new Inventory(20), blocked=new Set(), seen=new Set();
   const limits={items:0,responses:0,sources:0};
@@ -378,6 +385,22 @@
     add(poster,base,"image","Miniatura",{family:kind==="image"?id:null});
     for (const entry of Object.values(value)) schema(entry,base,depth+1);
   }
+  function anchor(el,base,attr) {
+    const type=attr("type").split("/")[0];
+    const hint=el.hasAttribute("download")?"other":["image","audio","video"].includes(type)?type:"";
+    const href=attr("href");
+    const filename=attr("download") || [attr("data-filename"),attr("title"),attr("aria-label"),
+      el.childElementCount<6 ? el.textContent : ""].map(s=>s?.trim()).find(s=>
+        s && s.length<=220 && ["document","archive","audio","subtitle"].includes(byExt.get(extOf(s))));
+    add(href,base,hint,"Link",{label:filename, title:attr("title"),ext:declared(attr("type"))});
+    if (google && href.includes("imgurl=")) {
+      const link=absolute(href,base);
+      if (link) {
+        const u=new URL(link), id=family(el.querySelector("img")||el);
+        add(u.searchParams.get("imgurl"),base,"image","Original",{family:id,original:true,width:u.searchParams.get("w"),height:u.searchParams.get("h")});
+      }
+    }
+  }
   function walk(node,win) {
     if (!node || seen.has(node)) return;
     seen.add(node);
@@ -396,6 +419,10 @@
       if (materials && doc===document) {
         const file=materials.observe(el);
         if (file) material(file,base);
+      }
+      if (controls && (tag==="button" || tag==="input" || attr("role")==="button")) {
+        const action=controls.observe(el);
+        if (action) actions.push(action);
       }
       const saturated=!list.room(2,512);
       if (saturated && (tag==="img" || tag==="image") && !el.shadowRoot &&
@@ -437,20 +464,7 @@
         }
         case "track": add(attr("src"),base,"subtitle","Legendas",{title:attr("label")||attr("srclang"),ext:"vtt"}); break;
         case "a": case "area": {
-          const type=attr("type").split("/")[0];
-          const hint=el.hasAttribute("download")?"other":["image","audio","video"].includes(type)?type:"";
-          const href=attr("href");
-          const filename=attr("download") || [attr("data-filename"),attr("title"),attr("aria-label"),
-            el.childElementCount<6 ? el.textContent : ""].map(s=>s?.trim()).find(s=>
-              s && s.length<=220 && ["document","archive","audio","subtitle"].includes(byExt.get(extOf(s))));
-          add(href,base,hint,"Link",{label:filename, title:attr("title"),ext:declared(attr("type"))});
-          if (google && href.includes("imgurl=")) {
-            const link=absolute(href,base);
-            if (link) {
-              const u=new URL(link), id=family(el.querySelector("img")||el);
-              add(u.searchParams.get("imgurl"),base,"image","Original",{family:id,original:true,width:u.searchParams.get("w"),height:u.searchParams.get("h")});
-            }
-          }
+          anchor(el,base,attr);
           break;
         }
         case "enclosure": case "media:content": case "media:thumbnail": {
@@ -558,10 +572,17 @@
     }
   }
 
-  player(location.href,document.baseURI);
-  walk(document,window);
+  if (context) {
+    if (context.url!==location.href) return null;
+    for (const el of context.anchors) {
+      if (el.isConnected) anchor(el,document.baseURI,k=>el.getAttribute(k)||"");
+    }
+  } else {
+    player(location.href,document.baseURI);
+    walk(document,window);
+  }
   const network=globalThis.__deResponseTypes;
-  if (Array.isArray(network)) {
+  if (!context && Array.isArray(network)) {
     delete globalThis.__deResponseTypes;
     for (const r of network) {
       if (r.rejected) {
@@ -613,7 +634,7 @@
   limits.items+=list.dropped;
   limits.sources+=streams.dropped;
   limited ||= limits.sources>0 || limits.items>0;
-  return {login:!!document.querySelector?.('input[type="password"]'),documentKey:scope?.id,title:document.title.slice(0,250),url:location.href.slice(0,8192),items,limited,limits,
+  return {actions,context:context?.type||"",login:!!document.querySelector?.('input[type="password"]'),documentKey:scope?.id,title:document.title.slice(0,250),url:location.href.slice(0,8192),items,limited,limits,
     blocked:blocked.size,protectedMedia,hotmart,players,streams:[...streams.values()],
     streamRanks:Array.from(streams.keys(),url=>streams.sizes.get(url).rank)};
 })();

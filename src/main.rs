@@ -450,7 +450,7 @@ impl Manager {
         }
         self.post(json!({"type":"gallery","url":scan.url,"title":scan.title,"browser":browser,"selectionId":self.selection,
             "previousSelection":previous,"revision":scan.revision,"readerActive":reading,"login":scan.login,"automatic":automatic,"items":scan.items,"blocked":scan.blocked,"limited":scan.limited,"limits":scan.limits,
-            "hotmart":scan.hotmart,"protectedMedia":scan.protected_media,"players":scan.players,"lessonPanel":scan.lesson_panel,
+            "actions":scan.actions,"context":scan.context,"hotmart":scan.hotmart,"protectedMedia":scan.protected_media,"players":scan.players,"lessonPanel":scan.lesson_panel,
             "canExpand":discovery::eligible(&scan),
             "searching":self.resolver.is_some(),"videoMessage":self.video_message}));
         self.gallery = Some(scan);
@@ -769,6 +769,19 @@ impl Manager {
                     "Use Alt + Shift + D na página do Firefox ou recarregue a extensão."
                 );
                 self.send(json!({"cmd":"scanActive"}))?;
+            }
+            "showAction" => {
+                let scan = self.gallery.as_ref().context("Abra a página no Firefox.")?;
+                let index = msg["index"].as_u64().context("Ação inválida.")? as usize;
+                ensure!(
+                    msg["selectionId"] == self.selection
+                        && msg["revision"] == scan.revision
+                        && !scan.expired
+                        && scan.scan_id.is_some()
+                        && index < scan.actions.len(),
+                    "O botão não pertence à análise atual."
+                );
+                self.send(json!({"cmd":"showAction","scanId":scan.scan_id,"revision":scan.revision,"index":index}))?;
             }
             "observePlayback" => {
                 ensure!(

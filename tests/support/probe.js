@@ -306,6 +306,26 @@ async function runProbe(url,phase) {
       await check("Vídeo público baixado na qualidade escolhida",()=>jobs.some(j=>j.state==="done"&&j.name.includes("144p")&&j.name.endsWith(".mp4")),115000);
       await shot("11-videos");
       log("MEDIA_OK");
+    } else if(phase==="actions"){
+      bridge.addEventListener("message",({data})=>{if(data.type==="error") log("ERRO "+data.message);});
+      await check("Canal nativo com o Firefox",()=>settings.connected,32000);
+      await check("Página com exportação disponível",()=>results?.browser && results.url.endsWith("/actions"),18000);
+      await check("Apenas a exportação explícita gera uma ação oficial",()=>results.actions?.length===1 &&
+        document.querySelectorAll(".siteAction button").length===1 && !results.items.some(f=>f.url.endsWith("/gerar")),1000);
+      const initial=results.selectionId;
+      click(".siteAction button");
+      log("REVELAR");
+      await check("Uma transferência gerada no site",()=>jobs.filter(j=>j.name==="exportacao.csv"&&j.state==="done").length===1,19000);
+      log("MENU_LINK");
+      await check("Escopo de link único",()=>results.selectionId!==initial && results.context==="link" &&
+        results.items.length===1 && results.items[0].name==="somente.pdf" && !results.canExpand,18000);
+      log("MENU_SELECAO");
+      await check("Só links que cruzam a seleção",()=>results.context==="selection" && results.items.length===2 &&
+        results.items.map(f=>f.name).sort().join("|")==="a.zip|b.mp3" && !results.actions.length,18000);
+      log("FECHAR_CONTEXTO");
+      await check("Fechar a aba invalida a ação anterior",()=>results.expired,10000);
+      await check("Transferência sem duplicata",()=>jobs.filter(j=>j.name==="exportacao.csv").length===1,500);
+      log("ACTIONS_OK");
     } else if (phase==="manual_late"){
       const row=name=>results?.items.find(f=>f.name===name);
       const first=jobs.length;

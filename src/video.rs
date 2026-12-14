@@ -189,8 +189,9 @@ pub fn sources(scan: &Scan) -> Vec<Source> {
     let restricted = scan.protected_media || scan.players.iter().any(|p| p.unavailable());
     let mut known = HashSet::new();
     let mut sources = Vec::new();
-    for (raw, stream) in
-        std::iter::once((&scan.url, false)).chain(scan.streams.iter().map(|u| (u, true)))
+    for (raw, stream) in std::iter::once((&scan.url, false))
+        .filter(|_| scan.context.is_empty())
+        .chain(scan.streams.iter().map(|u| (u, true)))
     {
         let Some(mut source) = canonical(raw, stream) else {
             continue;

@@ -74,7 +74,7 @@ function collect(frames) {
   const top=frames.find(frame=>frame.frameId===0)?.result;
   if (!top?.items) throw new Error("Sem acesso à página principal");
   const limits={items:0,sources:0,responses:responses.dropped};
-  const data={...top,limits,items:[],players:[]};
+  const data={...top,limits,items:[],players:[],actions:[]};
   // Reserve room for the delayed lesson panel before publishing remote indices.
   const reserve=lessonPage(top.url)?Math.max(0,250-top.items.filter(f=>f.material).length):0;
   const items=new Inventory(4000-reserve,9800000), streams=new Inventory(20), players=new Inventory(32);
@@ -88,6 +88,9 @@ function collect(frames) {
     data.protectedMedia||=r.protectedMedia;
     limits.items+=r.limits?.items||0;
     limits.sources+=r.limits?.sources||0;
+    for (const action of r.actions||[]) if (data.actions.length<24) {
+      data.actions.push({...action,frameId,documentKey:r.documentKey});
+    }
     const playing=new Set();
     for (const p of r.players || []) {
       if (p.access==="partial" && p.sources.some(s=>loaded.has(s))) continue;
@@ -277,6 +280,20 @@ function connect() {
             tab.url.split("#")[0]!==scan.url.split("#")[0])
           throw new Error("Volte à aba original da aula e pressione Alt + Shift + D.");
         await analyze(tab);
+        return;
+      }
+      if (msg.cmd==="showAction") {
+        const scan=currentScan, tabId=sourceTab;
+        if (!scan || scan.scanId!==msg.scanId || (scan.revision||0)!==(msg.revision||0)) throw new Error("A página mudou. Atualize a análise.");
+        const action=scan.actions?.[msg.index];
+        const tab=await browser.tabs.get(tabId).catch(()=>null);
+        if (!action || !tab || tab.incognito || tab.url!==scan.url || scan!==currentScan)
+          throw new Error("A página original não está disponível.");
+        await browser.tabs.update(tabId,{active:true});
+        if (currentScan!==scan || !await browser.tabs.sendMessage(tabId,{type:"showControl",id:action.id,
+          documentKey:action.documentKey},{frameId:action.frameId}).catch(()=>false))
+          throw new Error("O botão mudou. Atualize a análise no Firefox.");
+        await browser.windows.update(tab.windowId,{focused:true});
         return;
       }
       if (msg.cmd === "download") {

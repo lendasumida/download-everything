@@ -349,7 +349,7 @@ function expansion(active) {
   button.setAttribute("aria-label",active?"Cancelar busca":"Buscar mais");
 }
 const sections = {
-  material:["Materiais da aula","file-text"],
+  material:["Materiais da aula","file-text"],actions:["Gerados no site","file-text"],
   video:["Vídeos","video"], audio:["Áudios","audio-lines"], image:["Imagens","image"],
   banner:["Banners e fundos","wallpaper"], document:["Documentos","file-text"], archive:["Compactados","archive"],
   subtitle:["Legendas","file-text"], other:["Outros arquivos","file-box"],
@@ -465,7 +465,7 @@ $("observePlayback").onclick=()=>send("observePlayback",{
 });
 function playbackControl() {
   const button=$("observePlayback"),state=results.playback;
-  button.hidden=!!results.expired || !results.browser || !settings.connected || settings.following || settings.version!==settings.firefoxVersion;
+  button.hidden=!!results.context || !!results.expired || !results.browser || !settings.connected || settings.following || settings.version!==settings.firefoxVersion;
   const active=state==="watching" || state==="permission";
   const title=active?"Parar detecção":"Detectar ao reproduzir";
   button.setAttribute("aria-pressed",String(active));
@@ -525,7 +525,7 @@ function describeResults() {
   const summary=pending ? (detected===1?"1 vídeo detectado":detected+" vídeos detectados")+" · "+
     count(families.length)+(families.length===1?" disponível":" disponíveis") : count(families.length);
   const notes = [summary,items.length>families.length ? items.length+" versões" : "",
-    browser ? "Aba do Firefox" : "Link manual"];
+    results.context==="link"?"Link do Firefox":results.context==="selection"?"Seleção do Firefox":browser ? "Aba do Firefox" : "Link manual"];
   if (results.lessonPanel?.state==="opened" && items.some(i=>i.material)) notes.push("Materiais abertos pela extensão");
   if (limited) notes.push("Limite de análise atingido");
   if (blocked && !pending && !results.hotmart && !searching && !videoMessage && !items.some(i=>i.kind==="video")) notes.push("Mídia sem link direto");
@@ -979,6 +979,14 @@ function playerRow(p) {
   }
   return row;
 }
+function siteAction({title,index}) {
+  const row=el("div","playerRow siteAction"),info=el("div","playerInfo");
+  info.append(el("strong","",title),el("p","","O site gera o arquivo. Confirme a exportação no Firefox."));
+  const open=el("button","linkBtn","Abrir no site");
+  open.onclick=()=>send("showAction",{selectionId:results.selectionId,revision:results.revision||0,index});
+  row.append(icon("file-text"),info,open);
+  return row;
+}
 function groupNode(key,indexes,autoOpen,keep,players) {
   const [title]=sections[key];
   const node=el("section","group"), head=el("div","groupHead"), toggle=el("button","disclosure");
@@ -1004,7 +1012,7 @@ function groupNode(key,indexes,autoOpen,keep,players) {
   } else if (indexes.length===1) node.classList.add("singleGroup");
   const more=el("button","linkBtn more");
   check.hidden=!indexes.length;
-  inner.append(...players.map(playerRow),cards,more);
+  inner.append(...players.map(key==="actions"?siteAction:playerRow),cards,more);
   body.append(inner);
   const divider=Waves.create("rule");
   node.append(head,body,divider);
@@ -1058,9 +1066,11 @@ function render(keep=false) {
   const batch=document.createDocumentFragment();
   const visiblePlayers=(!category || category==="video") && !ext && ["","content"].includes($("scope").value) ?
     unresolved().filter(p=>!query || searchable([p.title,results.title,"vídeo",playerStatus(p)].join(" ")).includes(query)) : [];
-  const primary=visiblePlayers.length || [...buckets.keys()].some(k=>!secondary.includes(k)&&buckets.get(k).length);
+  const actions=!category && !ext && ["","content"].includes($("scope").value)?
+    (results.actions||[]).map((a,index)=>({...a,index})).filter(a=>!query || searchable(a.title).includes(query)):[];
+  const primary=actions.length || visiblePlayers.length || [...buckets.keys()].some(k=>!secondary.includes(k)&&buckets.get(k).length);
   for (const [key,indexes] of buckets) {
-    const players=key==="video"?visiblePlayers:[];
+    const players=key==="video"?visiblePlayers:key==="actions"?actions:[];
     if (!indexes.length && !players.length) continue;
     indexes.sort((a,b)=>Number(byIndex.get(b).focus)-Number(byIndex.get(a).focus) || byIndex.get(b).size-byIndex.get(a).size);
     shown.push(...indexes);

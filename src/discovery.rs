@@ -22,7 +22,8 @@ fn public_host(url: &url::Url) -> bool {
     })
 }
 pub fn eligible(scan: &Scan) -> bool {
-    !scan.protected_media
+    scan.context.is_empty()
+        && !scan.protected_media
         && !scan.login
         && !scan.expired
         && !scan.players.iter().any(|p| p.unavailable())
