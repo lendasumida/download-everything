@@ -113,8 +113,7 @@ async function refreshPlayback(p) {
     const content=collect(frames);
     if (p.documentKey!==content.documentKey || content.url!==p.url || !await samePage(p)) throw new Error();
     if (currentScan.lessonPanel) content.lessonPanel=currentScan.lessonPanel;
-    if (!p.initial || different(content)) {
-      p.initial=true;
+    if (different(content)) {
       const revision=(currentScan.revision||0)+1;
       currentScan={...content,scanId:p.scanId,revision,type:"playbackUpdate",automatic:true};
       send(currentScan);
@@ -129,8 +128,17 @@ async function refreshPlayback(p) {
 
 function different(content) {
   if (!currentScan) return true;
-  return ["url","title","limited","documentKey","blocked","hotmart","protectedMedia","lessonPanel","players","streams","items"]
-    .some(k=>JSON.stringify(currentScan[k])!==JSON.stringify(content[k]));
+  if (currentScan.items.length!==content.items.length ||
+    ["url","title","limited","documentKey","blocked","hotmart","protectedMedia"].some(k=>currentScan[k]!==content[k]) ||
+    ["limits","lessonPanel","players","streams"].some(k=>JSON.stringify(currentScan[k])!==JSON.stringify(content[k]))) return true;
+  // Rows on the wire are flat. Avoid serializing two complete snapshots for
+  // each play or mutation, especially galleries with inline media.
+  for (let i=0;i<content.items.length;i++) {
+    const a=currentScan.items[i], b=content.items[i];
+    for (const key in b) if (a[key]!==b[key]) return true;
+    for (const key in a) if (!(key in b)) return true;
+  }
+  return false;
 }
 
 // Cache only response metadata from the same document as the script. Filter
@@ -151,7 +159,7 @@ async function inspectFrames(tabId,watch) {
         if (doc?.url===location.href && doc.id===rows[0].documentKey) globalThis.__deResponseTypes=rows;
       },args:[entries]}).catch(()=>{})));
   }
-  const files=["materials.js","scan.js"];
+  const files=["limits.js","materials.js","scan.js"];
   const frames=await browser.scripting.executeScript({target,files}).catch(()=>
     browser.scripting.executeScript({target:{tabId},files}));
   if (watch && watched===tabId && watching()) {

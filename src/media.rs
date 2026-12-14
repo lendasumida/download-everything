@@ -212,6 +212,14 @@ pub struct PlayerObservation {
 }
 
 #[derive(Default, Deserialize, Serialize, Debug)]
+#[serde(default)]
+pub struct Limits {
+    pub items: u32,
+    pub sources: u32,
+    pub responses: u32,
+}
+
+#[derive(Default, Deserialize, Serialize, Debug)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Scan {
     pub url: String,
@@ -220,6 +228,7 @@ pub struct Scan {
     pub revision: u32,
     pub items: Vec<Media>,
     pub limited: bool,
+    pub limits: Limits,
     pub blocked: u32,
     pub streams: Vec<String>,
     pub players: Vec<PlayerObservation>,
@@ -328,7 +337,10 @@ impl Scan {
             lines.push(state.join(" · "));
         }
         if self.limited {
-            lines.push("Limite de análise atingido".into());
+            lines.push(format!(
+                "Leitura parcial · descartes em {} respostas, {} fontes e {} itens",
+                self.limits.responses, self.limits.sources, self.limits.items
+            ));
         }
         lines.join("\r\n")
     }
@@ -343,6 +355,7 @@ impl Scan {
     pub fn append_materials(&mut self, mut delta: Scan, offset: usize) -> Result<bool> {
         if self.scan_id.is_none()
             || self.scan_id != delta.scan_id
+            || self.revision != delta.revision
             || self.url != delta.url
             || self.lesson_panel.is_none()
             || delta.lesson_panel.is_none()
@@ -421,6 +434,8 @@ impl Scan {
                 .collect();
             panel.expected = panel.expected.min(999);
         }
+        self.limited |=
+            self.limits.items > 0 || self.limits.responses > 0 || self.limits.sources > 0;
         self.limited |=
             self.items.len() > 4000 || self.streams.len() > 20 || self.players.len() > 32;
         self.players.truncate(32);

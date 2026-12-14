@@ -420,7 +420,7 @@ impl Manager {
         }
         self.selection = uuid::Uuid::new_v4().to_string();
         self.post(json!({"type":"gallery","url":scan.url,"title":scan.title,"browser":browser,"selectionId":self.selection,
-            "previousSelection":previous,"revision":scan.revision,"automatic":automatic,"items":scan.items,"blocked":scan.blocked,"limited":scan.limited,
+            "previousSelection":previous,"revision":scan.revision,"automatic":automatic,"items":scan.items,"blocked":scan.blocked,"limited":scan.limited,"limits":scan.limits,
             "hotmart":scan.hotmart,"protectedMedia":scan.protected_media,"players":scan.players,"lessonPanel":scan.lesson_panel,
             "canExpand":discovery::eligible(&scan),
             "searching":self.resolver.is_some(),"videoMessage":self.video_message}));

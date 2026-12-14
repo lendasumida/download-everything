@@ -7,7 +7,7 @@ async function playbackLifetime(){
   const removed=[],messages=[],timers=[];
   const tab={id:1,url:"https://aula.test/1",active:true};
   const sandbox={URL,crypto:require("node:crypto").webcrypto,connected:true,following:false,sourceTab:tab.id,
-    currentScan:{scanId:"a",url:tab.url,players:[{access:"partial",sources:["https://player.test/embed/1"]}],documentKey:"d"},
+    currentScan:{scanId:"a",url:tab.url,items:[],players:[{access:"partial",sources:["https://player.test/embed/1"]}],documentKey:"d"},
     port:{postMessage:m=>messages.push(m)},browser:{
       tabs:{get:async()=>tab,remove:async()=>{},sendMessage:async()=>true},
       permissions:{contains:async()=>true,remove:async m=>removed.push(m)}
@@ -19,13 +19,109 @@ async function playbackLifetime(){
     "\ninspectFrames=async()=>[];requestPlayback('a')",sandbox);
   assert(messages.some(m=>m.state==="watching"));
   assert.equal(sandbox.watched,1);
+  assert(!messages.some(m=>m.type==="playbackUpdate"),"não repete dados idênticos");
   timers.find(t=>t.ms===20000).cb();
   assert.equal(messages.at(-1).state,"finished");
   assert.equal(sandbox.watched,-1);
   assert.equal(removed.length,0,"preserva acesso já concedido pelo usuário");
 }
+
+const {node,collect}=require("./scanner.cjs");
+function benchmark(){
+  const images=Array.from({length:18000},(_,i)=>node("img",{src:"/image/"+i+".jpg"}));
+  images.push(node("a",{href:"/fim.pdf"}),video());
+  const times=[];
+  for(let i=0;i<9;i++) {
+    const start=performance.now(), inventory=collect(page,images);
+    times.push(performance.now()-start);
+    assert(inventory.items.some(f=>f.name==="fim.pdf") && inventory.players.some(p=>p.playing));
+  }
+  console.log("18.000 imagens, PDF e player · mediana em 9 leituras Node",times.sort((a,b)=>a-b)[4].toFixed(2),"ms");
+}
+const page="https://aula.test/1", mainUrl="https://cdn.test/media.m3u8";
+const video=()=>node("video",{src:mainUrl},{currentSrc:mainUrl,paused:false,readyState:4});
+function extension(){
+  const noop=()=>{},events={addListener:noop};
+  const browser={webRequest:{onResponseStarted:events},runtime:{onMessage:events},
+    permissions:{onRemoved:events},tabs:{onUpdated:events,onActivated:events,onRemoved:events},
+    windows:{onFocusChanged:events},action:{setBadgeText:noop,setTitle:noop,setBadgeBackgroundColor:noop}};
+  const ctx={browser,URL,TextEncoder,setTimeout:noop,clearTimeout:noop,lessonPage:()=>false};
+  const code=source("limits.js")+"\n"+source("playback.js")+"\n"+source("background.js").split("browser.action.onClicked")[0];
+  runInNewContext(code+`
+    connected=true; following=true; watched=1;
+    documents.set(0,{key:"d",url:"https://aula.test/1"});
+    Object.assign(globalThis,{observe,collect,finishLesson,responses,
+      setScan:s=>{currentScan=s;sourceTab=1;port={postMessage:m=>globalThis.sent=m};}
+    });`,ctx);
+  return ctx;
+}
+function entry(url,type="image/jpeg"){
+  return {url,method:"GET",type:"xmlhttprequest",tabId:1,frameId:0,documentUrl:page,statusCode:200,
+    responseHeaders:[{name:"Content-Type",value:type}]};
+}
+function lateManifestAfterImages(reverse) {
+  const api=extension();
+  const rows=Array.from({length:900},(_,i)=>entry("https://cdn.test/img/"+i));
+  rows.push(entry(mainUrl,"application/vnd.apple.mpegurl"));
+  for(const r of reverse?rows.reverse():rows) api.observe(r);
+  assert.equal(api.responses.size,900);
+  const items=[...api.responses.values()];
+  assert(items.some(r=>r.url===mainUrl && r.stream),"prioridade do manifesto na rede");
+  const merged=api.collect([{frameId:0,result:collect(page,[],[],items)}]);
+  assert(merged.limited && merged.limits.responses===1,"descarte de resposta visível");
+  assert(merged.streams.includes(mainUrl));
+}
+function mainVideoAfterEmbeds(reverse){
+  const nodes=Array.from({length:45},(_,i)=>node("iframe",{src:"https://player.vimeo.com/video/"+(100000+i)}));
+  nodes.push(video());
+  const inventory=collect(page,reverse?nodes.reverse():nodes);
+  assert.equal(inventory.streams.length,20);
+  assert(inventory.streams.includes(mainUrl),"vídeo principal depois de 20 quadros");
+  assert(inventory.limited && inventory.limits.sources>0);
+  assert(inventory.players.length<=32 && inventory.players.some(p=>p.playing));
+  const api=extension();
+  const merged=api.collect([{frameId:0,result:collect(page,nodes.filter(n=>n.localName==="iframe"))},
+    {frameId:9191123101,result:collect("https://cdn.test/player",[video()])}]);
+  assert(merged.streams.includes(mainUrl) && merged.players.some(p=>p.playing));
+}
+function lateDocumentAtItemLimit(reverse){
+  const nodes=Array.from({length:4100},(_,i)=>node("img",{src:"/image/"+i+".jpg"}));
+  nodes.push(node("a",{href:"/material.pdf"}),video());
+  const inventory=collect(page,reverse?nodes.reverse():nodes);
+  assert.equal(inventory.items.length,4000);
+  assert(inventory.items.some(f=>f.url.endsWith("/material.pdf")),"anexo no limite");
+  assert(inventory.streams.includes(mainUrl) && inventory.limited && inventory.limits.items>0);
+  const api=extension();
+  const merged=api.collect([{frameId:0,result:inventory},
+    {frameId:2,result:collect("https://cdn.test/player",[node("a",{href:"/outra.pdf"})])}]);
+  assert.equal(merged.items.length,4000);
+  assert.equal(merged.items.filter(i=>i.kind==="document").length,2);
+}
+async function pendingMaterialsDuringRevision(){
+  const api=extension();
+  const old={scanId:"same",documentKey:"d",url:page,items:[],lessonPanel:{state:"searching"}};
+  const next={...old,items:[{url:page+"/video.mp4"}],revision:1};
+  api.setScan(old);
+  api.browser.scripting={executeScript:async()=>[{result:[{url:page+"/novo.pdf",name:"novo.pdf",kind:"document"}]}]};
+  const pending=api.finishLesson(1,old,Promise.resolve({state:"ready",expected:1}));
+  api.setScan(next);
+  await pending;
+  assert.equal(api.sent?.offset,1,"o offset usa a versão atual da mesma galeria");
+  assert.equal(next.items[1].name,"novo.pdf");
+  api.sent=null;
+  api.setScan({...old,documentKey:"new"});
+  await api.finishLesson(1,old,Promise.resolve({state:"ready",expected:1}));
+  assert.equal(api.sent,null,"ignora o documento anterior");
+}
 async function main(){
+  for (const reverse of [false,true]) {
+    lateManifestAfterImages(reverse);
+    mainVideoAfterEmbeds(reverse);
+    lateDocumentAtItemLimit(reverse);
+  }
+  await pendingMaterialsDuringRevision();
   await playbackLifetime();
-  console.log("OK · Ciclo de observação e permissões.");
+  if (process.argv.includes("--bench")) benchmark();
+  console.log("OK · Ciclo de observação, permissões, painel tardio, limites, prioridades e ordem inversa.");
 }
 main().catch(e=>{console.error(e);process.exitCode=1;});

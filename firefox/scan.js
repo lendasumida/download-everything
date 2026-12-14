@@ -47,7 +47,10 @@
     }
   }
   materials?.begin();
-  const list = new Map(), streams = new Set(), blocked = new Set(), seen = new Set();
+  const {Inventory,rank}=globalThis.__deLimits;
+  const list=new Inventory(4000,6500000), streams=new Inventory(20), blocked=new Set(), seen=new Set();
+  const limits={items:0,responses:0,sources:0};
+  const stream=(href,level)=>streams.put(href,href,level);
   // A player is an observation, never a synthetic download. Keep its sources
   // only to associate files and formats inside this scan.
   const players=[], playerFor=new WeakMap(), denied=new Set(), manifests=new Set();
@@ -58,11 +61,17 @@
     if (!frame && !protectedPlayer && !temporary && !playing && !values.some(Boolean) &&
         !el.querySelector("source[src]") && !el.getAttribute("poster")) return;
     const sources=[...new Set(values.map(v=>absolute(v,base)).filter(Boolean))];
-    if (players.length>=32) {limited=true;return;}
     if (scope && !scope.ids.has(el)) scope.ids.set(el,"p"+(++scope.serial));
-    const p={id:scope?.ids.get(el)||"p"+(players.length+1),frameId:0,access:frame?"partial":"full",
+    const p={id:scope?.ids.get(el)||"p"+(++serial),frameId:0,access:frame?"partial":"full",
       title:(el.getAttribute("title")||el.getAttribute("aria-label")||"").trim().slice(0,130),
       playing,temporary,protection:protectedPlayer?"indicated":"none",sources};
+    if (players.length>=32) {
+      limited=true;
+      limits.sources++;
+      const slot=players.findIndex(q=>q.access==="partial" && !frame || playing && !q.playing && q.protection==="none");
+      if (slot<0) return;
+      players.splice(slot,1);
+    }
     playerFor.set(el,p);
     players.push(p);
   }
@@ -70,7 +79,7 @@
   const google = /(^|\.)google\.(?:com|[a-z]{2}|com\.[a-z]{2}|co\.[a-z]{2})$/i.test(location.hostname);
   const youtube = /(^|\.)(youtube\.com|youtube-nocookie\.com|youtu\.be)$/.test(location.hostname);
   let limited = false, protectedMedia = false, hotmart = false;
-  let budget = 6500000, elements = 0, styles = 0;
+  let elements = 0, styles = 0, serial=0;
   const inlineLimit = 1200000;
   const vectors=[];
   function svgData(text) {
@@ -143,7 +152,7 @@
       u.hostname==="players.brightcove.net" && /\/index\.html$/i.test(u.pathname);
     if (/(^|\.)hotmart(?:player)?\.(com|com\.br|video)$/.test(u.hostname)) hotmart=true;
     const manifest=/\.(?:m3u8|mpd)$/i.test(u.pathname);
-    if ((supported || manifest) && streams.size<20) streams.add(href);
+    if (supported || manifest) stream(href,manifest?5:2);
     return supported || manifest;
   }
   function inferImage(id,u,name) {
@@ -183,7 +192,10 @@
     if (prior) {
       if (d.family!=null && prior.kind===hint && !prior.placeholder) join(d.family,prior.family);
       if (d.banner) prior.banner=true;
-      if (d.origin && !prior.origin) {prior.origin=d.origin;budget-=d.origin.length;}
+      if (d.origin && !prior.origin && d.origin.length<list.left) {
+        const meta=list.sizes.get(href);
+        if (list.put(href,prior,meta.rank,meta.cost+d.origin.length)) prior.origin=d.origin;
+      }
       if (d.title && !prior.label) prior.label=String(d.title).trim().slice(0,130);
       if (d.original) prior.original=true;
       if (d.focus) prior.focus=true;
@@ -196,7 +208,11 @@
         prior.ext=d.ext;
         if (!extOf(prior.name) || !byExt.has(extOf(prior.name))) prior.name+="."+d.ext;
       }
-      if (d.attachment) prior.name=d.attachment;
+      if (d.attachment) {
+        prior.name=d.attachment;
+        const meta=list.sizes.get(href);
+        list.put(href,prior,Math.max(6,meta.rank),meta.cost);
+      }
       return prior;
     }
     const u=embedded?null:new URL(href);
@@ -214,7 +230,7 @@
     const ext=extOf(d.attachment) || extOf(param) || (byExt.has(extOf(raw))?extOf(raw):"") ||
       extOf(d.label) || inlineExt || d.ext || extOf(raw);
     if (["m3u8","mpd"].includes(ext) || d.stream) {
-      if (u && streams.size<20) streams.add(u.href);
+      if (u) stream(u.href,d.playing?7:source==="Player"||source==="Fonte"?6:5);
       if (u && (source==="Rede" || source==="Carregado") && manifests.size<20) manifests.add(href);
       return;
     }
@@ -225,7 +241,8 @@
     if (protectedMedia && ["video","audio"].includes(kind) && ["Rede","Carregado"].includes(source)) return;
     if (kind==="video" && u && player(href,base)) return;
     if (kind==="video" && source==="Metadados" && !byExt.has(ext) && !d.direct) return;
-    if (list.size>=4000 || budget < 320+href.length) {limited=true; return;}
+    const level=rank(kind,d.attachment,false,d.playing);
+    if (!list.room(level,320+href.length)) {list.dropped++;return;}
     const size=dimension(raw) || dimension(d.label);
     const w=cleanSize(d.width) || cleanSize(size?.[1]) || cleanSize(u?.searchParams.get("w") || u?.searchParams.get("width"));
     const h=cleanSize(d.height) || cleanSize(size?.[2]) || cleanSize(u?.searchParams.get("h") || u?.searchParams.get("height"));
@@ -236,12 +253,10 @@
     const name=String(baseName).slice(0,180);
     const label=String(d.title||"").trim().slice(0,130);
     const origin=d.origin || "";
-    budget-=origin.length;
     const item={url:href,origin, name:ext && extOf(name)!==ext && !byExt.has(extOf(name)) ? name+"."+ext : name, label, kind, source, width:w, height:h, ext,
       banner:!!d.banner, focus:!!d.focus, original:!!d.original, section:d.section||"", family:fid, placeholder:!!placeholder,poster};
-    budget-=310+name.length+label.length+href.length+poster.length;
+    if (!list.put(href,item,level,340+name.length+label.length+href.length+poster.length+origin.length)) return;
     if (u && kind==="image") inferImage(fid,u,name);
-    list.set(href,item);
     return item;
   }
   function material(file,base) {
@@ -250,8 +265,7 @@
     let item;
     if (file.button) {
       item={url:"",name:file.name,family:group(),button:true,actionId:file.actionId};
-      list.set("material:"+file.actionId,item);
-      budget-=600;
+      if (!list.put("material:"+file.actionId,item,6,600)) return;
     } else {
       item=add(file.url,base,kind,"Material da aula",{attachment:file.name,kind,ext});
       if (!item || item.kind==="page") return;
@@ -391,13 +405,19 @@
       }
     }
     for (const el of node.querySelectorAll("*")) {
-      if (++elements>85000 || budget<=0 || list.size>=4000) {limited=true; break;}
+      if (++elements>85000) {limited=true; break;}
       const tag=el.localName, attr=k=>el.getAttribute(k)||"";
       if (materials && doc===document) {
         const file=materials.observe(el);
         if (file) material(file,base);
       }
-      const banner=/banner|hero|masthead|cover[-_ ]?image|capa/i.test([attr("class"),el.id,attr("alt"),el.parentElement?.getAttribute("class")].join(" "));
+      const saturated=!list.room(2,512);
+      if (saturated && (tag==="img" || tag==="image") && !el.shadowRoot &&
+          !el.hasAttribute("data-download-url") && !el.hasAttribute("data-file-url") && !el.hasAttribute("data-attachment-url")) {
+        limits.items++;
+        continue;
+      }
+      const banner=!saturated && /banner|hero|masthead|cover[-_ ]?image|capa/i.test([attr("class"),el.id,attr("alt"),el.parentElement?.getAttribute("class")].join(" "));
       switch (tag) {
         case "img": case "input":
           if (tag==="img" || el.type==="image") image(el,base,banner);
@@ -412,7 +432,7 @@
           if (tag==="video") observePlayer(el,base,false,values);
           if (el.mediaKeys || scope?.encrypted.has(el)) protectedMedia=true;
           else for (const src of values) {
-            add(src,base,tag,"Player",{family:family(el),width:el.videoWidth,height:el.videoHeight,poster,title:attr("title")});
+            add(src,base,tag,"Player",{playing:playerFor.get(el)?.playing,family:family(el),width:el.videoWidth,height:el.videoHeight,poster,title:attr("title")});
           }
           add(poster,base,"image","Capa de vídeo",{section:"thumb"});
           break;
@@ -424,7 +444,7 @@
           const p=playerFor.get(parent), href=absolute(attr("src")||attr("data-src"),base);
           if (p && href && p.sources.length<16 && !p.sources.includes(href)) p.sources.push(href);
           if (parent.mediaKeys || scope?.encrypted.has(parent)) break;
-          const d={family:family(parent),poster:parent.poster,banner,ext:declared(attr("type"))};
+          const d={playing:p?.playing,family:family(parent),poster:parent.poster,banner,ext:declared(attr("type"))};
           for (const key of ["src","data-src"]) add(attr(key),base,kind,"Fonte",{...d,height:attr("res")||attr("size")});
           for (const key of ["srcset","data-srcset","data-lazy-srcset"]) srcset(attr(key),base,d);
           break;
@@ -522,7 +542,7 @@
         }
       }
       if (el.shadowRoot) walk(el.shadowRoot,win);
-      if (styles++ < 18000 || attr("style").includes("url(")) {
+      if (!saturated && (styles++ < 18000 || attr("style").includes("url("))) {
         css(win.getComputedStyle(el).backgroundImage,base,banner);
         for (const pseudo of ["::before","::after"]) {
           const style=win.getComputedStyle(el,pseudo);
@@ -580,7 +600,7 @@
     list.delete(url);
     streams.delete(url);
   }
-  for (const url of streams) {
+  for (const url of streams.keys()) {
     if (!videoAt.has(url) && (protectedMedia || denied.has(url) || direct.length>1 && manifests.has(url))) streams.delete(url);
   }
   const items=Array.from(list.values());
@@ -593,6 +613,10 @@
       if (!item.section && !item.original && (item.source==="Miniatura" || (youtube && /ytimg\.com|ggpht\.com/.test(item.url)))) item.section="thumb";
     }
   }
-  return {documentKey:scope?.id,title:document.title.slice(0,250),url:location.href.slice(0,8192),items,limited,
-    blocked:blocked.size,protectedMedia,hotmart,players,streams:[...streams]};
+  limits.items+=list.dropped;
+  limits.sources+=streams.dropped;
+  limited ||= limits.sources>0 || limits.items>0;
+  return {documentKey:scope?.id,title:document.title.slice(0,250),url:location.href.slice(0,8192),items,limited,limits,
+    blocked:blocked.size,protectedMedia,hotmart,players,streams:[...streams.values()],
+    streamRanks:Array.from(streams.keys(),url=>streams.sizes.get(url).rank)};
 })();

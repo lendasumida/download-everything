@@ -22,5 +22,5 @@
       "description": "Analisar a aba atual"
     }
   },
-  "background": { "scripts": ["lesson.js", "playback.js", "background.js"] }
+  "background": { "scripts": ["limits.js", "lesson.js", "playback.js", "background.js"] }
 }

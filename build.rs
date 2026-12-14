@@ -8,6 +8,7 @@ fn main() {
         "manifest.json",
         "background.js",
         "playback.js",
+        "limits.js",
         "lesson.js",
         "materials.js",
         "scan.js",

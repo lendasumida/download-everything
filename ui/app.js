@@ -541,7 +541,7 @@ function setResults(msg) {
   const same=msg?.automatic && msg.url===results?.url;
   const keepQueue=msg?.automatic && page==="downloads";
   const picked=same ? new Set([...chosen].map(i=>identity(results.items[i]))) : new Set();
-  const preferred=same ? [...selectedSize.values()].map(i=>identity(results.items[i])) : [];
+  const preferred=new Set(same ? [...selectedSize.values()].map(i=>identity(results.items[i])) : []);
   if (!msg?.automatic) for (const d of document.querySelectorAll("dialog[open]")) d.close();
   else $("viewer").close();
   chosen.clear();
@@ -564,9 +564,10 @@ function setResults(msg) {
   if (!msg?.automatic || document.activeElement!==$("url")) $("url").value=msg?.url||"";
   $("toast").hidden=true;
   describeResults();
-  if (same) msg.items.forEach((file,i)=>{
-    if (picked.has(identity(file))) chosen.add(i);
-    if (preferred.includes(identity(file))) selectedSize.set(byIndex.get(i).key,i);
+  if (same && (picked.size || preferred.size)) msg.items.forEach((file,i)=>{
+    const id=identity(file);
+    if (picked.has(id)) chosen.add(i);
+    if (preferred.has(id)) selectedSize.set(byIndex.get(i).key,i);
   });
   loading(false);
   if (keepQueue) return;
@@ -1093,7 +1094,8 @@ function download(indexes) {
   const selectionId=results.selectionId;
   const run=()=>send("download",{selectionId,indexes});
   if (indexes.length>1) {
-    const hidden=indexes.filter(index=>!shown.includes(index)).length;
+    const visible=new Set(shown);
+    const hidden=indexes.filter(index=>!visible.has(index)).length;
     const native=indexes.filter(i=>!results.browser||results.items[i].local||results.items[i].format||results.items[i].url.startsWith("data:")).length;
     const resources=indexes.filter(i=>bucket(byIndex.get(i).section)==="technical").length;
     const materials=indexes.some(i=>results.items[i].button);

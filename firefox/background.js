@@ -17,7 +17,8 @@ let generation = 0;
 const origins = ["http://*/*", "https://*/*"];
 
 let watched = -1, dirtyTimer;
-const responses = new Map();
+const {Inventory,rank}=globalThis.__deLimits;
+const responses=new Inventory(900);
 function trackTab(id) {
   if (watched !== id && watched >= 0) browser.tabs.sendMessage(watched,{type:"unwatch"}).catch(()=>{});
   watched=id;
@@ -50,12 +51,12 @@ function observe(r) {
   if (!watching() || !connected || r.incognito || r.tabId!==watched || r.method!=="GET" || r.url.length>8192) return;
   if (r.statusCode===401 || r.statusCode===403) {
     if (currentScan?.players?.some(p=>p.frameId===frameId && p.sources.includes(r.url))) {
-      responses.set(key,{url:r.url,status:r.statusCode,frameId,documentKey:doc.key});
+      responses.put(key,{url:r.url,status:r.statusCode,frameId,documentKey:doc.key},7);
       changed(r.tabId);
     }
     return;
   }
-  if (![200,206].includes(r.statusCode) || responses.size>=900 || responses.has(key)) return;
+  if (![200,206].includes(r.statusCode) || responses.has(key)) return;
   // Only retain file metadata. Neither full headers nor request bodies cross the native bridge.
   const header=name=>r.responseHeaders?.find(h=>h.name.toLowerCase()===name)?.value||"";
   const type=header("content-type").split(";")[0].trim().toLowerCase();
@@ -75,43 +76,63 @@ function observe(r) {
     if (!/^[a-z0-9]{1,8}$/.test(ext)) ext="";
   }
   if (!kind && !stream && !attachment && !/^attachment/i.test(disposition)) return;
-  responses.set(key,{url:r.url,kind,ext,attachment:attachment.slice(0,200),stream,frameId,documentKey:doc.key});
+  const active=(stream || kind==="video") && currentScan?.players?.some(p=>p.frameId===frameId && p.playing && p.sources.includes(r.url));
+  if (!responses.put(key,{url:r.url,kind,ext,attachment:attachment.slice(0,200),stream,frameId,documentKey:doc.key},
+    rank(kind,attachment,stream,active))) return;
   if (stream || kind==="video" || kind==="audio" || attachment || r.type==="xmlhttprequest") changed(r.tabId);
 }
 browser.webRequest.onResponseStarted.addListener(observe,{urls:origins},["responseHeaders"]);
 function collect(frames) {
   const top=frames.find(frame=>frame.frameId===0)?.result;
   if (!top?.items) throw new Error("Sem acesso à página principal");
-  const data={...top,players:[],items:[]}, urls=new Set(), streams=new Set();
-  let budget=9800000;
+  const limits={items:0,sources:0,responses:responses.dropped};
+  const data={...top,limits,items:[],players:[]};
+  // Reserve room for the delayed lesson panel before publishing remote indices.
+  const reserve=lessonPage(top.url)?Math.max(0,250-top.items.filter(f=>f.material).length):0;
+  const items=new Inventory(4000-reserve,9800000), streams=new Inventory(20), players=new Inventory(32);
+  const loaded=new Set(frames.filter(f=>f.frameId && f.result?.players?.some(p=>p.access==="full")).map(f=>f.result.url));
+  const encoder=new TextEncoder();
   for (const {result:r,frameId} of frames.sort((a,b)=>a.frameId-b.frameId)) {
     if (!r?.items) continue;
     data.blocked=Math.max(data.blocked,r.blocked);
     data.hotmart||=r.hotmart;
     data.limited||=r.limited;
     data.protectedMedia||=r.protectedMedia;
+    limits.items+=r.limits?.items||0;
+    limits.sources+=r.limits?.sources||0;
+    const playing=new Set();
     for (const p of r.players || []) {
-      if (p.access==="partial" && frames.some(f=>f.frameId!==frameId &&
-          p.sources.includes(f.result?.url) && f.result?.players?.some(q=>q.access==="full"))) continue;
-      if (data.players.length>=32) {data.limited=true;break;}
+      if (p.access==="partial" && p.sources.some(s=>loaded.has(s))) continue;
       const sources=p.sources.slice();
       if (frameId && p.access==="full" && r.players.length===1 && !sources.includes(r.url)) sources.push(r.url);
-      data.players.push({...p,id:frameId+"-"+p.id,frameId,sources});
+      const id=frameId+"-"+p.id;
+      if (p.playing) for (const s of sources) playing.add(s);
+      players.put(id,{...p,id,frameId,sources},p.protection==="indicated"?7:p.playing?6:p.access==="full"?5:1);
     }
-    for (const url of r.streams) if (streams.size<20) streams.add(url);
+    for (const [i,url] of r.streams.entries()) {
+      const level=playing.has(url)?7:r.streamRanks?.[i]??2;
+      streams.put(url,url,level);
+    }
     for (const f of r.items) {
+      if (frameId && f.kind==="page") continue;
       const key=f.button ? "material:"+f.actionId : f.url;
-      if (urls.has(key) || (frameId && f.kind==="page")) continue;
-      budget-=JSON.stringify(f).length;
-      if (data.items.length>=4000 || budget<0) { data.limited=true; break; }
-      urls.add(key);
+      const level=rank(f.kind,f.material || f.source==="Anexo",false,playing.has(f.url));
+      if (items.has(key) && items.sizes.get(key).rank>=level) continue;
+      if (!items.room(level)) {items.dropped++;continue;}
       f.frameId=frameId;
       if (f.playerId) f.playerId=frameId+"-"+f.playerId;
       f.family=frameId+"-"+f.family;
-      data.items.push(f);
+      const raw=JSON.stringify(f);
+      items.put(key,f,level,/[\u0080-\uffff]/.test(raw)?encoder.encode(raw).length:raw.length);
     }
   }
-  data.streams=Array.from(streams);
+  delete data.streamRanks;
+  data.items=Array.from(items.values());
+  data.players=Array.from(players.values());
+  data.streams=Array.from(streams.values());
+  limits.items+=items.dropped;
+  limits.sources+=streams.dropped+players.dropped;
+  data.limited||=Object.values(limits).some(Boolean);
   return data;
 }
 
@@ -155,6 +176,8 @@ browser.runtime.onMessage.addListener((msg, sender) => {
     if (msg.type==="playbackOrigins") return Promise.resolve(playback.origins);
     if (msg.type==="playbackDecision") return handlePermission(playback,msg.ok===true);
   }
+  if (msg.type==="watchMode" && sender.tab && watched===sender.tab.id)
+    return Promise.resolve(following?"follow":"playback");
   if (msg.type==="changed" && sender.tab) {
     const doc=documents.get(sender.frameId||0);
     const ok=watching() && watched===sender.tab.id && sender.tab.active && doc?.key===msg.documentKey;
@@ -326,9 +349,10 @@ function send(message, wake = false) {
 // Only append newly visible attachment rows to the exact scan that requested
 // them. Never replay the whole page or invalidate earlier browser indices.
 async function finishLesson(tabId,scan,task) {
+  const matches=()=>currentScan?.scanId===scan.scanId && currentScan.documentKey===scan.documentKey &&
+    currentScan.url===scan.url && sourceTab===tabId && port;
   const state=await task;
-  if (currentScan!==scan || sourceTab!==tabId || !port) return;
-  const offset=scan.items.length;
+  if (!matches()) return;
   let rows=[];
   if (["ready","opened","waiting","unchanged"].includes(state.state)) {
     const [frame]=await browser.scripting.executeScript({
@@ -340,7 +364,9 @@ async function finishLesson(tabId,scan,task) {
     if (!Array.isArray(frame?.result)) state.state="changed";
     else rows=frame.result;
   }
-  if (currentScan!==scan || sourceTab!==tabId || !port) return;
+  if (!matches()) return;
+  scan=currentScan;
+  const offset=scan.items.length;
   const seen=new Set(scan.items.filter(f=>f.material).map(f=>f.button ? f.actionId : f.url));
   for (const file of rows) {
     const key=file.button ? file.actionId : file.url;
@@ -351,7 +377,7 @@ async function finishLesson(tabId,scan,task) {
   }
   scan.lessonPanel=state;
   const n=scan.items.length;
-  send({type:"lateMaterials",url:scan.url,scanId:scan.scanId,offset,lessonPanel:state,items:scan.items.slice(offset)});
+  send({type:"lateMaterials",url:scan.url,scanId:scan.scanId,revision:scan.revision||0,offset,lessonPanel:state,items:scan.items.slice(offset)});
   badge(n>999?"999+":String(n),"Analisar esta página • Download Everything");
 }
 

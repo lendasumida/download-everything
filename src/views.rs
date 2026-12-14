@@ -21,7 +21,11 @@ use wry::{
 };
 
 const APP_URL: &str = "http://everything.localhost/index.html";
-const SCRIPT: &str = include_str!("../firefox/scan.js");
+const SCRIPT: &str = concat!(
+    include_str!("../firefox/limits.js"),
+    "\n",
+    include_str!("../firefox/scan.js")
+);
 
 fn common(context: &mut WebContext) -> WebViewBuilder<'_> {
     WebViewBuilder::new_with_web_context(context)

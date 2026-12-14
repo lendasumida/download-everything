@@ -2,7 +2,7 @@
 const {readFileSync} = require("node:fs");
 const {runInNewContext}=require("node:vm");
 const assert=require("node:assert/strict");
-const scan=readFileSync("firefox/scan.js","utf8");
+const scan=["limits.js","scan.js"].map(f=>readFileSync("firefox/"+f,"utf8")).join("\n");
 const source="https://publisher.test/containers";
 const photo="https://publisher.test/foto.jpg";
 const small="https://encrypted-tbn0.gstatic.com/images?q=tbn:ABC&usqp=CAU";
@@ -16,6 +16,8 @@ function collect(url,nodes,scripts=[],responses=[]) {
   const window={document,getComputedStyle:()=>({backgroundImage:"none",content:"none"}),performance:{getEntriesByType:()=>[]}};
   return runInNewContext(scan,{document,window,location:new URL(url),URL,__deResponseTypes:responses},{timeout:2000});
 }
+module.exports={node,collect};
+if (require.main===module) {
 const anchor=node("a",{href:source});
 const image=node("img",{src:small,alt:"Como escolher o container certo"},{
   clientWidth:540,naturalWidth:638,naturalHeight:480,currentSrc:small,
@@ -138,3 +140,4 @@ function accessRefusalIsLocal() {
 }
 accessRefusalIsLocal();
 console.log("OK · Imagens, anexos, tipos MIME, feeds, metadados, players, ações de aula e mídia protegida.");
+}

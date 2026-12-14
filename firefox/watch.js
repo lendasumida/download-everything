@@ -7,9 +7,12 @@
   if (globalThis.__deObserver?.scope===scope) return;
   globalThis.__deObserver?.stop();
   const lesson=/(^|\.)hotmart\.com(?:\.br)?$/.test(location.hostname) /* local lesson fixture */;
-  const selector = "img,picture,source,video,audio,track,iframe,a[download],[data-download-url]" +
+  let selector = "img,picture,source,video,audio,track,iframe,a[download],[data-download-url]" +
     (lesson ? ',button,a,[role="button"],[role="tabpanel"],hot-button,hot-link' : "");
   let timer;
+  browser.runtime.sendMessage({type:"watchMode"}).then(mode=>{
+    if (mode==="playback") selector="source,video,audio,track,iframe,a[download],[data-download-url],[role=tabpanel]";
+  }).catch(stop);
   const changed=()=>{
     if (timer || document.hidden) return;
     timer=setTimeout(()=>{
@@ -35,11 +38,14 @@
       }
     }
   });
+  function onLessonClick(e) {
+    if (e.target?.closest?.('[role="tab"],[role="tabpanel"]')) changed();
+  }
   function stop() {
     observer.disconnect();
     clearTimeout(timer);
     for (const event of events) document.removeEventListener(event,media,true);
-    document.removeEventListener("click",changed,true);
+    document.removeEventListener("click",onLessonClick,true);
     window.removeEventListener("pagehide",stop);
     browser.runtime.onMessage.removeListener(receive);
     if (globalThis.__deObserver?.stop===stop) delete globalThis.__deObserver;
@@ -48,7 +54,7 @@
   observer.observe(document,{subtree:true,childList:true,attributes:true,
     attributeFilter:["src","srcset","data-src","data-original","poster","data-iurl","data-full","aria-selected","data-srcset"]});
   for (const event of events) document.addEventListener(event,media,true);
-  if (lesson) document.addEventListener("click",changed,true);
+  if (lesson) document.addEventListener("click",onLessonClick,true);
   window.addEventListener("pagehide",stop,{once:true});
   browser.runtime.onMessage.addListener(receive);
   globalThis.__deObserver={scope,stop};
