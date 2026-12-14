@@ -9,10 +9,13 @@ O Download Everything encontra arquivos na página aberta no Firefox ou em um en
 ## O que mudou na 0.5.0
 
 - **Vídeos** mostra também o player incorporado quando a página não oferece um arquivo direto. Uma linha de estado explica a reprodução, o acesso parcial ou um sinal de proteção. Só os arquivos disponíveis entram na seleção.
+- **Qualidades do vídeo** ficam na mesma linha quando pertencem ao mesmo player. A busca começa pelo vídeo em reprodução. Ao marcar **Selecionar todos**, entra uma versão por vídeo.
 - **Detectar ao reproduzir** acompanha a aba enviada pelo Firefox por até 20 segundos. O app pode pedir acesso específico aos sites dos players. A observação termina ao mudar de página, interromper a leitura ou fechar a conexão.
 - **Analisar este link** e **Analisar seleção** estão no menu de contexto do Firefox. Para exportações sob demanda, **Abrir no site** aponta o controle original. A confirmação ocorre no site.
 - **Links colados** podem receber atualizações por até oito segundos depois do carregamento. A seleção e os filtros continuam aplicados. **Parar leitura** encerra a atualização.
 - **Buscar mais** permite escolher até cinco páginas públicas vinculadas e filtrar por tipo e tamanho. Veja o [plano e as verificações](docs/compatibilidade/execucao-0.5.0.md).
+
+Quando o site troca o botão de um anexo, a seleção anterior desse botão é desfeita. Se você recarregar a aula, retirar o acesso durante a observação ou desconectar o Firefox, analise a aba novamente com `Alt + Shift + D`. Downloads já aceitos continuam sob o controle da fila ou do navegador.
 
 ## Navegação e aparência
 
@@ -131,4 +134,18 @@ python tests\upgrade.py
 python tests\integration.py all
 npx.cmd --yes web-ext@10.10.0 lint -s firefox
 ```
+
+Para repetir os cenários com a compilação otimizada, use a mesma preparação do Firefox e do teste Radix. Mantenha a cópia de teste na pasta isolada. O último comando recompila a versão de distribuição sem os recursos de teste.
+
+```powershell
+$env:RUSTFLAGS = '-C target-feature=+crt-static'
+cargo build --locked --release --target x86_64-pc-windows-msvc --features probe
+if ($LASTEXITCODE) { throw 'Falha na compilação de teste.' }
+New-Item -ItemType Directory -Force -Path 'target/isolated release/video' | Out-Null
+Copy-Item -LiteralPath 'target/x86_64-pc-windows-msvc/release/download-everything.exe' -Destination 'target/isolated release/Download Everything.exe'
+Copy-Item -Path 'outputs/0.5.0/video/*' -Destination 'target/isolated release/video'
+python tests/integration.py --release all
+cargo build --locked --release --target x86_64-pc-windows-msvc
+```
+
 Para a conferência opcional com acesso à internet, copie a pasta `video` para `target/debug/video` e execute `python tests/integration.py media`. Esse teste gera HLS e DASH locais, compara uma miniatura com a página pública da Container Design, enumera as qualidades de um vídeo aberto da Blender Foundation e baixa a versão MP4 de 144p. O ffprobe verifica imagem e som. Use `all` antes de `media`, pois o teste manual limpa os downloads de teste. O modo `vimeo` verifica as qualidades do exemplo oficial de player incorporado, sem baixar o vídeo. O modo `gallery` verifica a busca ampliada, o cancelamento e uma foto pública da NASA no Flickr. Execute os modos de rede separadamente, depois de all. Os testes automatizados de Hotmart usam páginas locais com abertura sob demanda, botões de download, troca de aula e uma indicação simulada de proteção.
