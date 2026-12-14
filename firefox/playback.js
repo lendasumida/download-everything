@@ -159,7 +159,7 @@ async function inspectFrames(tabId,watch) {
         if (doc?.url===location.href && doc.id===rows[0].documentKey) globalThis.__deResponseTypes=rows;
       },args:[entries]}).catch(()=>{})));
   }
-  const files=["limits.js","materials.js","scan.js"];
+  const files=["file-types.js","limits.js","materials.js","scan.js"];
   const frames=await browser.scripting.executeScript({target,files}).catch(()=>
     browser.scripting.executeScript({target:{tabId},files}));
   if (watch && watched===tabId && watching()) {

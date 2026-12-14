@@ -35,14 +35,7 @@ function changed(id) {
     else if (playback?.state==="watching" && playback.tab===id) refreshPlayback(playback);
   },following?500:250);
 }
-const mimeTypes = {
-  "application/pdf":["document","pdf"], "application/zip":["archive","zip"],
-  "application/x-7z-compressed":["archive","7z"], "application/epub+zip":["document","epub"],
-  "application/wasm":["script","wasm"], "text/vtt":["subtitle","vtt"], "application/x-subrip":["subtitle","srt"],
-  "text/css":["style","css"], "text/javascript":["script","js"], "application/javascript":["script","js"],
-  "text/csv":["document","csv"], "application/vnd.ms-fontobject":["font","eot"],
-  "application/font-woff":["font","woff"], "application/ttml+xml":["subtitle","ttml"]
-};
+const {classifyResponse,html}=globalThis.__deFiles;
 function observe(r) {
   const frameId=r.frameId??0, doc=documents.get(frameId);
   if (!doc || doc.id && r.documentId && doc.id!==r.documentId ||
@@ -56,30 +49,25 @@ function observe(r) {
     }
     return;
   }
-  if (![200,206].includes(r.statusCode) || responses.has(key)) return;
-  // Only retain file metadata. Neither full headers nor request bodies cross the native bridge.
+  if (![200,206].includes(r.statusCode)) return;
+  // Retain only normalized metadata, no raw headers or response bodies.
   const header=name=>r.responseHeaders?.find(h=>h.name.toLowerCase()===name)?.value||"";
-  const type=header("content-type").split(";")[0].trim().toLowerCase();
-  const disposition=header("content-disposition");
-  const stream=/(?:mpegurl|dash\+xml)/.test(type) || /\.(?:mpd|m3u8)(?:[?#]|$)/i.test(r.url);
-  if (/^https?:\/\/(?:[^/]+\.)?googlevideo\.com\/|\/videoplayback\b|\.(?:m4s|ts|cmfv|cmfa|key)(?:[?#]|$)/i.test(r.url) ||
-    /(?:mp2t|iso\.segment)/i.test(type)) return;
-  let attachment=disposition.match(/filename\*\s*=\s*UTF-8''([^;]+)/i)?.[1];
-  if (attachment) { try {attachment=decodeURIComponent(attachment);} catch {attachment="";} }
-  else attachment=disposition.match(/filename\s*=\s*"?([^";]+)/i)?.[1]||"";
-  let [kind,ext]=mimeTypes[type]||[];
-  const [prefix,sub]=type.split("/");
-  if (["audio","image","video","font"].includes(prefix)) {
-    kind=prefix;
-    ext=({"svg+xml":"svg",jpeg:"jpg",mpeg:prefix==="audio"?"mp3":"mpeg","x-icon":"ico","x-m4a":"m4a",quicktime:"mov","x-matroska":"mkv"})[sub] || sub;
-    if (kind==="audio" && ext==="mp4") ext="m4a";
-    if (!/^[a-z0-9]{1,8}$/.test(ext)) ext="";
+  const mime=header("content-type"),disposition=header("content-disposition");
+  const record=classifyResponse({url:r.url,mime,disposition});
+  const prior=responses.get(key);
+  if (!record) {
+    const htmlPage=html(mime) && !["main_frame","sub_frame"].includes(r.type);
+    if (htmlPage || disposition && /filename/i.test(disposition) || /(?:mp2t|iso\.segment)/i.test(mime)) {
+      if (!prior?.rejected && responses.put(key,{url:r.url,rejected:true,frameId,documentKey:doc.key},prior?7:1)) changed(r.tabId);
+    }
+    return;
   }
-  if (!kind && !stream && !attachment && !/^attachment/i.test(disposition)) return;
+  const {kind,ext,stream,filename:attachment}=record;
+  if (prior?.stream && !stream || prior?.kind===kind && prior.ext===ext && prior.attachment===attachment && prior.stream===stream) return;
   const active=(stream || kind==="video") && currentScan?.players?.some(p=>p.frameId===frameId && p.playing && p.sources.includes(r.url));
   if (!responses.put(key,{url:r.url,kind,ext,attachment:attachment.slice(0,200),stream,frameId,documentKey:doc.key},
-    rank(kind,attachment,stream,active))) return;
-  if (stream || kind==="video" || kind==="audio" || attachment || r.type==="xmlhttprequest") changed(r.tabId);
+    Math.max(rank(kind,attachment,stream,active),responses.sizes.get(key)?.rank||0))) return;
+  if (stream || kind==="video" || kind==="audio" || attachment || ["document","archive","subtitle"].includes(kind) || following && r.type==="xmlhttprequest") changed(r.tabId);
 }
 browser.webRequest.onResponseStarted.addListener(observe,{urls:origins},["responseHeaders"]);
 function collect(frames) {
@@ -203,11 +191,18 @@ browser.permissions.onRemoved.addListener(change => {
   if (playback && change.origins?.length) stopPlayback("denied");
   if (following && change.origins?.length) browser.permissions.contains({origins}).then(ok=>{if (!ok && following) stopFollowing();});
 });
+function expireContext(id) {
+  if (sourceTab!==id || !currentScan) return;
+  const {scanId}=currentScan;
+  currentScan=null;
+  sourceTab=undefined;
+  if (connected && port) port.postMessage({type:"expired",scanId});
+}
 browser.tabs.onRemoved.addListener(id=>{
   if (playback?.dialog===id) stopPlayback("denied");
   if (playback?.tab===id) stopPlayback("changed");
   if (watched===id) trackTab(-1);
-  if (sourceTab===id) {currentScan=null; sourceTab=undefined;}
+  expireContext(id);
 });
 browser.tabs.onActivated.addListener(({tabId})=>{
   if (playback && tabId!==playback.tab &&
@@ -216,6 +211,7 @@ browser.tabs.onActivated.addListener(({tabId})=>{
 });
 browser.tabs.onUpdated.addListener((_id, change, tab) => {
   if (playback?.tab===tab.id && (change.status==="loading" || change.url && change.url!==playback.url)) stopPlayback("changed");
+  if (change.status==="loading" || change.url && change.url!==currentScan?.url) expireContext(tab.id);
   if (following && tab.active && (change.status==="loading" || change.url)) trackTab(tab.id);
   if (following && tab.active && (change.status === "complete" || change.url)) schedule();
 });

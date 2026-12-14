@@ -22,6 +22,8 @@ use wry::{
 
 const APP_URL: &str = "http://everything.localhost/index.html";
 const SCRIPT: &str = concat!(
+    include_str!("../firefox/file-types.js"),
+    "\n",
     include_str!("../firefox/limits.js"),
     "\n",
     include_str!("../firefox/scan.js")

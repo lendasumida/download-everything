@@ -544,6 +544,11 @@ impl Manager {
             .gallery
             .as_ref()
             .context("Analise uma página primeiro.")?;
+        ensure!(
+            !scan.expired
+                && msg["revision"].as_u64().unwrap_or_default() == u64::from(scan.revision),
+            "A página mudou. Atualize a análise antes de baixar."
+        );
         let mut dedup = HashSet::new();
         let files: Vec<_> = msg["indexes"]
             .as_array()
@@ -591,9 +596,20 @@ impl Manager {
                     self.post(result);
                 }
             }
+            "expired" => {
+                if self.gallery.as_ref().is_some_and(|s| {
+                    s.scan_id.is_some() && s.scan_id.as_deref() == msg["scanId"].as_str()
+                }) {
+                    self.expire_gallery();
+                }
+            }
             "playbackStatus" => {
                 if self.playback.is_some() && msg["scanId"].as_str() == self.playback.as_deref() {
                     let state = msg["state"].as_str().unwrap_or("stopped");
+                    if state == "changed" {
+                        self.expire_gallery();
+                        return Ok(());
+                    }
                     if !matches!(state, "permission" | "watching") {
                         self.playback = None;
                     }
@@ -656,6 +672,19 @@ impl Manager {
             _ => {}
         }
         Ok(())
+    }
+    fn expire_gallery(&mut self) {
+        let Some(scan) = self.gallery.as_mut() else {
+            return;
+        };
+        if scan.expired {
+            return;
+        }
+        scan.expired = true;
+        self.playback = None;
+        self.cancel_video();
+        self.cancel_extra();
+        self.post(json!({"type":"playbackStatus","state":"changed","selectionId":self.selection}));
     }
     fn stop_playback(&mut self) {
         if let Some(id) = self.playback.take() {

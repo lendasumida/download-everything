@@ -46,7 +46,7 @@ function extension(){
     permissions:{onRemoved:events},tabs:{onUpdated:events,onActivated:events,onRemoved:events},
     windows:{onFocusChanged:events},action:{setBadgeText:noop,setTitle:noop,setBadgeBackgroundColor:noop}};
   const ctx={browser,URL,TextEncoder,setTimeout:noop,clearTimeout:noop,lessonPage:()=>false};
-  const code=source("limits.js")+"\n"+source("playback.js")+"\n"+source("background.js").split("browser.action.onClicked")[0];
+  const code=source("file-types.js")+"\n"+source("limits.js")+"\n"+source("playback.js")+"\n"+source("background.js").split("browser.action.onClicked")[0];
   runInNewContext(code+`
     connected=true; following=true; watched=1;
     documents.set(0,{key:"d",url:"https://aula.test/1"});
@@ -113,7 +113,59 @@ async function pendingMaterialsDuringRevision(){
   await api.finishLesson(1,old,Promise.resolve({state:"ready",expected:1}));
   assert.equal(api.sent,null,"ignora o documento anterior");
 }
+function manifestOverridesDomHint(){
+  for (const mime of ["application/vnd.apple.mpegurl","application/dash+xml"]) {
+    const path="https://cdn.test/media?sig=a1";
+    const nodes=[node("video",{src:path})];
+    const result=collect(page,nodes,[],[{url:path,stream:true}]);
+    assert(!result.items.some(i=>i.url===path),"uma playlist nunca deve aparecer como MP4");
+    assert(result.streams.includes(path));
+    const api=extension();
+    api.observe(entry(path,"video/mp4"));
+    api.observe(entry(path,mime));
+    const [row]=api.responses.values();
+    assert(row.stream && !row.kind);
+    api.observe(entry(path,"video/mp4"));
+    assert([...api.responses.values()][0].stream);
+  }
+}
+function extensionlessFiles(){
+  const api=extension();
+  const office="application/vnd.openxmlformats-officedocument.";
+  const examples=[
+    [office+"wordprocessingml.document","docx","document"],
+    [office+"spreadsheetml.sheet","xlsx","document"],
+    [office+"presentationml.presentation","pptx","document"],
+    ["application/pdf","pdf","document"],["application/zip","zip","archive"],
+    ["text/vtt","vtt","subtitle"],["audio/mpeg","mp3","audio"],["video/webm","webm","video"]
+  ];
+  for (const [i,[mime]] of examples.entries()) api.observe(entry(page+"/asset?id="+i,mime+"; charset=utf-8"));
+  const login=page+"/login.pdf";
+  api.observe(entry(login,"text/html; charset=utf-8"));
+  const named=entry(page+"/from","application/octet-stream");
+  named.responseHeaders.push({name:"content-disposition",value:"attachment; filename=me.pdf; filename*=UTF-8''Li%C3%A7%C3%A3o.pdf"});
+  api.observe(named);
+  const unnamed=entry(page+"/download","application/octet-stream");
+  unnamed.responseHeaders.push({name:"content-disposition",value:"attachment"});
+  api.observe(unnamed);
+  const incompatible=entry(page+"/mix","application/pdf");
+  incompatible.responseHeaders.push({name:"content-disposition",value:'attachment; filename="mudar.exe"'});
+  api.observe(incompatible);
+  const reports=collect(page,[node("a",{href:login}),node("video",{src:page+"/mix"})],[],[...api.responses.values()]);
+  for (const [i,[mime,ext,kind]] of examples.entries())
+    assert(reports.items.some(f=>f.url===page+"/asset?id="+i&&f.kind===kind&&f.ext===ext),mime);
+  assert(!reports.items.some(f=>f.url===login||f.url===page+"/mix"),"exclui HTML de login e nome incompatível");
+  assert(reports.items.some(f=>f.url===page+"/from"&&f.name==="Lição.pdf"&&f.kind==="document"));
+  assert(reports.items.some(f=>f.url===page+"/download"&&f.kind==="other"));
+  for(const [type,path] of [["video/mp2t","x.ts"],["video/iso.segment","file?id=3"],["video/mp4","chunk.m4s"]]){
+    const src=page+"/"+path;
+    api.observe(entry(src,type));
+    assert(![...api.responses.values()].some(r=>r.url===src&&r.kind==="video"));
+  }
+}
 async function main(){
+  manifestOverridesDomHint();
+  extensionlessFiles();
   for (const reverse of [false,true]) {
     lateManifestAfterImages(reverse);
     mainVideoAfterEmbeds(reverse);

@@ -105,26 +105,17 @@ pub fn extension(name: &str) -> String {
         .to_ascii_lowercase()
 }
 
+include!(concat!(env!("OUT_DIR"), "/file_types.rs"));
+
 pub fn kind(name: &str) -> &'static str {
-    match extension(name).as_str() {
-        "jpeg" | "jpg" | "png" | "apng" | "svg" | "webp" | "avif" | "gif" | "tiff" | "tif"
-        | "bmp" | "ico" | "jfif" | "heif" | "heic" | "jxl" | "raw" | "psd" | "ai" | "eps"
-        | "cdr" => "image",
-        "mp4" | "m4v" | "mkv" | "mov" | "webm" | "avi" | "flv" | "mpg" | "mpeg" | "ogv" | "3gp"
-        | "wmv" => "video",
-        "mp3" | "ogg" | "oga" | "m4a" | "aac" | "wav" | "flac" | "opus" | "weba" | "aiff"
-        | "wma" => "audio",
-        "pdf" | "doc" | "docx" | "xls" | "xlsx" | "csv" | "txt" | "md" | "odt" | "odp" | "ods"
-        | "rtf" | "epub" | "mobi" | "ppt" | "pptx" => "document",
-        "zip" | "7z" | "rar" | "bz2" | "xz" | "gz" | "tgz" | "zst" | "tar" | "iso" => "archive",
-        "srt" | "vtt" | "ttml" | "ass" | "ssa" | "sub" | "lrc" => "subtitle",
-        "woff" | "woff2" | "otf" | "ttf" | "ttc" | "eot" => "font",
-        "js" | "mjs" | "cjs" | "wasm" | "jsx" | "map" => "script",
-        "css" | "scss" | "less" => "style",
-        "xml" | "json" | "webmanifest" | "rss" | "yaml" | "yml" => "data",
-        "html" | "htm" | "xhtml" => "page",
-        _ => "other",
-    }
+    file_kind(&extension(name)).unwrap_or("other")
+}
+
+pub fn fragment(path: &str) -> bool {
+    matches!(
+        extension(path).as_str(),
+        "m4s" | "ts" | "cmfv" | "cmfa" | "ism" | "m3u" | "key"
+    )
 }
 
 #[derive(Clone, Default, Serialize, Deserialize, Debug)]
@@ -226,6 +217,8 @@ pub struct Scan {
     pub title: String,
     pub scan_id: Option<String>,
     pub revision: u32,
+    #[serde(skip)]
+    pub expired: bool,
     pub items: Vec<Media>,
     pub limited: bool,
     pub limits: Limits,
@@ -345,7 +338,8 @@ impl Scan {
         lines.join("\r\n")
     }
     pub fn accepts_update(&self, next: &Scan) -> bool {
-        self.scan_id.is_some()
+        !self.expired
+            && self.scan_id.is_some()
             && self.scan_id == next.scan_id
             && self.url == next.url
             && next.revision > self.revision
@@ -353,7 +347,8 @@ impl Scan {
     /// Merge only the delayed materials for this gallery. Native formats may
     /// already have been inserted, so use Firefox's offset for remote actions.
     pub fn append_materials(&mut self, mut delta: Scan, offset: usize) -> Result<bool> {
-        if self.scan_id.is_none()
+        if self.expired
+            || self.scan_id.is_none()
             || self.scan_id != delta.scan_id
             || self.revision != delta.revision
             || self.url != delta.url
@@ -503,6 +498,10 @@ impl Scan {
                 item.kind = kind(&item.name).into();
                 item.poster.clear();
             } else if let Some(mut url) = web_url(&item.url) {
+                if fragment(url.path()) || matches!(extension(url.path()).as_str(), "m3u8" | "mpd")
+                {
+                    return false;
+                }
                 url.set_fragment(None);
                 item.url = url.into();
             } else if let Some((ext, _)) = embedded(&item.url) {
@@ -524,6 +523,13 @@ impl Scan {
                 item.size_label.clear();
             }
             item.name = safe_name(&item.name);
+            if let Some(declared) = file_kind(&item.ext)
+                && let Some(actual) = file_kind(&extension(&item.name))
+                && declared != actual
+                && !item.button
+            {
+                return false;
+            }
             if !matches!(
                 item.kind.as_str(),
                 "image"
@@ -606,6 +612,29 @@ mod tests {
         assert!(!msg.contains("private") && !msg.contains("secret") && !msg.contains("http"));
     }
 
+    #[test]
+    fn normalized_names_respect_types_and_parameters() {
+        let mut scan: Scan = serde_json::from_value(serde_json::json!({
+          "url":"https://example.test/", "items":[
+           {"url":"https://cdn.test/get?id=a","kind":"document","name":"..\\dados.xlsx"},
+           {"url":"https://cdn.test/get?id=b","kind":"document","name":"dados.xlsx"},
+           {"url":"https://cdn.test/name.m3u8?x=1","kind":"video","name":"fake.mp4"},
+           {"url":"https://cdn.test/chunk.m4s","kind":"video","name":"chunk.mp4"},
+           {"url":"https://cdn.test/run","kind":"document","name":"setup.exe","ext":"pdf"}
+          ]
+        }))
+        .unwrap();
+        scan.clean().unwrap();
+        assert_eq!(scan.items.len(), 2);
+        assert_ne!(scan.items[0].url, scan.items[1].url);
+        assert!(
+            scan.items
+                .iter()
+                .all(|f| f.name.ends_with("dados.xlsx") && !f.name.contains('\\'))
+        );
+        assert_eq!(kind("imagem.dng"), "image");
+        assert_eq!(kind("arquivo.dfxp"), "subtitle");
+    }
     #[test]
     fn playback_preserves_large_firefox_frame_ids() {
         let payload = serde_json::json!({"url":"https://lesson.test/", "players":[{"id":"p1","frameId":12884901889_u64,"protection":"none","access":"full"}],

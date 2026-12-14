@@ -2,7 +2,7 @@
 const {readFileSync} = require("node:fs");
 const {runInNewContext}=require("node:vm");
 const assert=require("node:assert/strict");
-const scan=["limits.js","scan.js"].map(f=>readFileSync("firefox/"+f,"utf8")).join("\n");
+const scan=["file-types.js","limits.js","scan.js"].map(f=>readFileSync("firefox/"+f,"utf8")).join("\n");
 const source="https://publisher.test/containers";
 const photo="https://publisher.test/foto.jpg";
 const small="https://encrypted-tbn0.gstatic.com/images?q=tbn:ABC&usqp=CAU";

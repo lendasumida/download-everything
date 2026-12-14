@@ -1,39 +1,7 @@
 // Shared by Firefox's isolated world and the separate, unprivileged WebView2 reader.
 (() => {
   "use strict";
-  const formats = {
-    image:"jpg jpeg jfif png apng webp gif avif bmp svg ico tiff tif heic heif jxl raw psd ai eps cdr dng cr2 nef arw exr jp2",
-    video:"mp4 m4v webm mov avi flv mkv mpeg mpg ogv 3gp wmv m2ts mts mxf vob",
-    audio:"mp3 ogg oga m4a aac wav flac opus weba aiff wma midi mid ac3 alac amr",
-    document:"pdf doc docx ppt pptx xls xlsx csv odt ods odp rtf txt epub mobi md azw azw3 pages numbers keynote ps",
-    archive:"zip 7z rar tar gz bz2 xz zst tgz iso cab lz lzma tbz2",
-    subtitle:"srt vtt ass ssa sub ttml sbv lrc dfxp",
-    font:"ttf otf woff woff2 eot ttc",
-    script:"js mjs cjs jsx wasm tsx map",
-    style:"css scss sass less",
-    data:"xml json jsonl webmanifest rss atom geojson yaml yml ics vcf gltf",
-    page:"htm html xhtml",
-    other:"exe msi msix apk xpi crx dmg pkg deb rpm bin torrent obj stl blend step dwg dxf fbx glb 3mf unitypackage aab safetensors ckpt onnx pkl tflite gguf parquet npz npy tgz rpm nupkg"
-  };
-  const byExt = new Map(Object.entries(formats).flatMap(([kind,names])=>names.split(" ").map(e=>[e,kind])));
-  const mimeExt = {
-    "application/pdf":"pdf","application/epub+zip":"epub","application/zip":"zip","application/x-zip-compressed":"zip",
-    "application/x-7z-compressed":"7z","application/x-rar-compressed":"rar","application/gzip":"gz","application/rtf":"rtf",
-    "application/msword":"doc","application/vnd.ms-excel":"xls","application/vnd.ms-powerpoint":"ppt",
-    "application/vnd.openxmlformats-officedocument.wordprocessingml.document":"docx",
-    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet":"xlsx",
-    "application/vnd.openxmlformats-officedocument.presentationml.presentation":"pptx",
-    "application/vnd.oasis.opendocument.text":"odt","application/vnd.oasis.opendocument.spreadsheet":"ods",
-    "image/svg+xml":"svg","image/jpeg":"jpg","image/x-icon":"ico","audio/mpeg":"mp3","audio/mp4":"m4a",
-    "audio/x-m4a":"m4a","audio/x-wav":"wav","audio/webm":"weba","video/quicktime":"mov","video/x-matroska":"mkv",
-    "video/x-msvideo":"avi","video/x-m4v":"m4v","text/vtt":"vtt","application/x-subrip":"srt","text/csv":"csv",
-    "application/vnd.apple.mpegurl":"m3u8","application/x-mpegurl":"m3u8","application/dash+xml":"mpd"
-  };
-  function declared(value) {
-    const mime=String(value||"").toLowerCase().split(";")[0].trim();
-    const ext=mimeExt[mime] || (/^(?:audio|video|image|font)\//.test(mime) ? mime.split("/")[1] : "");
-    return byExt.has(ext) || ["m3u8","mpd"].includes(ext) ? ext : "";
-  }
+  const {byExt,declared,html,classifyResponse}=globalThis.__deFiles;
   const extension=typeof browser!=="undefined" && !!browser.runtime?.id;
   const materials = extension ? globalThis.__deMaterials : null;
   // A content script's isolated world lives for one document. An SPA route
@@ -189,7 +157,25 @@
     const href=embedded?value:absolute(value,base);
     if (!href) return;
     const prior=list.get(href);
+    if (d.stream || d.ext==="m3u8" || d.ext==="mpd") {
+      if (!embedded) {
+        if (source==="Rede" || source==="Carregado") manifests.add(href);
+        list.delete(href);
+        stream(href,d.playing?7:6);
+      }
+      return;
+    }
+    if (streams.has(href) && ["video","audio"].includes(hint)) return;
     if (prior) {
+      if (source==="Rede" && d.kind && d.kind!=="other") {
+        prior.kind=d.kind;
+        if (d.ext) {
+          if (extOf(prior.name)!==d.ext) prior.name=prior.name.replace(/\.[a-zA-Z0-9]{1,16}$/,"")+"."+d.ext;
+          prior.ext=d.ext;
+        }
+        const old=list.sizes.get(href);
+        list.put(href,prior,Math.max(old.rank,rank(d.kind,d.attachment,false)),old.cost);
+      }
       if (d.family!=null && prior.kind===hint && !prior.placeholder) join(d.family,prior.family);
       if (d.banner) prior.banner=true;
       if (d.origin && !prior.origin && d.origin.length<list.left) {
@@ -227,9 +213,9 @@
       }
     }
     const inlineExt=embedded?value.slice(5,value.indexOf(";")).split("/")[1].replace("svg+xml","svg").replace("mpeg","mp3").replace("x-icon","ico"):"";
-    const ext=extOf(d.attachment) || extOf(param) || (byExt.has(extOf(raw))?extOf(raw):"") ||
+    const ext=(source==="Rede" && d.ext) || extOf(d.attachment) || extOf(param) || (byExt.has(extOf(raw))?extOf(raw):"") ||
       extOf(d.label) || inlineExt || d.ext || extOf(raw);
-    if (["m3u8","mpd"].includes(ext) || d.stream) {
+    if (["m3u8","mpd"].includes(ext)) {
       if (u) stream(u.href,d.playing?7:source==="Player"||source==="Fonte"?6:5);
       if (u && (source==="Rede" || source==="Carregado") && manifests.size<20) manifests.add(href);
       return;
@@ -560,7 +546,14 @@
         if (entry.responseStatus===401 || entry.responseStatus===403) denied.add(entry.name);
         if (entry.responseStatus>=400) continue;
         const hint=({img:"image",image:"image",video:"video",audio:"audio",script:"script",track:"subtitle"})[entry.initiatorType];
-        add(entry.name,base,hint,"Carregado",{ext:declared(entry.contentType)});
+        if (entry.contentType && html(entry.contentType)) {
+          if (entry.name!==doc.URL) list.delete(entry.name);
+          streams.delete(entry.name);
+          continue;
+        }
+        const response=entry.contentType && classifyResponse({url:entry.name,mime:entry.contentType});
+        if (response) add(entry.name,base,response.kind,"Carregado",response);
+        else if (!/(?:mp2t|iso\.segment)/i.test(entry.contentType)) add(entry.name,base,hint,"Carregado");
       }
     }
   }
@@ -571,7 +564,11 @@
   if (Array.isArray(network)) {
     delete globalThis.__deResponseTypes;
     for (const r of network) {
-      if ([401,403].includes(r.status)) denied.add(r.url);
+      if (r.rejected) {
+        if (r.url!==document.URL) list.delete(r.url);
+        streams.delete(r.url);
+      }
+      else if ([401,403].includes(r.status)) denied.add(r.url);
       else add(r.url,location.href,r.kind,"Rede",r);
     }
   }

@@ -459,7 +459,7 @@ $("observePlayback").onclick=()=>send("observePlayback",{
 });
 function playbackControl() {
   const button=$("observePlayback"),state=results.playback;
-  button.hidden=!results.browser || !settings.connected || settings.following || settings.version!==settings.firefoxVersion;
+  button.hidden=!!results.expired || !results.browser || !settings.connected || settings.following || settings.version!==settings.firefoxVersion;
   const active=state==="watching" || state==="permission";
   const title=active?"Parar detecção":"Detectar ao reproduzir";
   button.setAttribute("aria-pressed",String(active));
@@ -558,6 +558,7 @@ function setResults(msg) {
   }
   sideIndex=undefined;
   results=msg;
+  $("results").inert=false;
   entering=!msg;
   if (!same) category="";
   expansion(false);
@@ -575,7 +576,7 @@ function setResults(msg) {
   else changePage("explore");
 }
 function addFormats(msg) {
-  if (!results || results.selectionId!==msg.selectionId) return;
+  if (!results || results.expired || results.selectionId!==msg.selectionId) return;
   results.searching=msg.searching;
   if (msg.players) results.players=msg.players;
   results.videoMessage=msg.message;
@@ -871,7 +872,8 @@ function updateSelection() {
   $("allText").textContent="Selecionar todos";
   $("all").setAttribute("aria-label","Selecionar "+count(shown.length)+" do filtro atual");
   $("batch").hidden=!chosen.size;
-  $("save").disabled=!chosen.size;
+  $("save").disabled=!chosen.size || !!results?.expired;
+  if (results?.expired) $("all").disabled=true;
   $("pickedCount").textContent=chosen.size?chosen.size+(chosen.size===1?" selecionado":" selecionados"):"";
   $("gallery").classList.toggle("selecting",!!chosen.size);
   for (const group of groups.values()) {
@@ -1092,7 +1094,8 @@ for (const mode of ["grid","list"]) $(mode).onclick=()=>setLayout(mode);
 setLayout(preference("layout","grid")==="list"?"list":"grid");
 function download(indexes) {
   const selectionId=results.selectionId;
-  const run=()=>send("download",{selectionId,indexes});
+  const revision=results.revision||0;
+  const run=()=>send("download",{selectionId,revision,indexes});
   if (indexes.length>1) {
     const visible=new Set(shown);
     const hidden=indexes.filter(index=>!visible.has(index)).length;
@@ -1292,7 +1295,17 @@ bridge.addEventListener("message", ({data}) => {
       }
       break;
     case "playbackStatus":
-      if (results?.selectionId===data.selectionId) {results.playback=data.state;showMediaStatus();}
+      if (results?.selectionId===data.selectionId) {
+        results.playback=data.state;
+        if (data.state==="changed") {
+          results.expired=true;
+          results.searching=false;
+          $("results").inert=true;
+          $("viewer").close();
+          updateSelection();
+        }
+        showMediaStatus();
+      }
       break;
     case "lateMaterials":
       if (results?.selectionId===data.selectionId) {

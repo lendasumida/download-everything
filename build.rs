@@ -3,12 +3,33 @@ use zip::{ZipWriter, write::SimpleFileOptions};
 
 fn main() {
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    // Generate the Rust table from the exact input shipped to Firefox.
+    // No parsing or allocating lookup tables on the hot path.
+    let definitions = fs::read_to_string("firefox/file-types.js").unwrap();
+    let raw = definitions
+        .split_once("/* TABLE */")
+        .unwrap()
+        .1
+        .split_once("/* END TABLE */")
+        .unwrap()
+        .0;
+    let table: serde_json::Value = serde_json::from_str(raw).unwrap();
+    let mut kinds =
+        String::from("pub fn file_kind(ext:&str) -> Option<&'static str> {match ext {\n");
+    for (kind, names) in table["formats"].as_object().unwrap() {
+        for ext in names.as_str().unwrap().split_whitespace() {
+            kinds.push_str(&format!("{ext:?} => Some({kind:?}),\n"));
+        }
+    }
+    kinds.push_str("_ => None }}\n");
+    fs::write(out.join("file_types.rs"), kinds).unwrap();
     let mut zip = ZipWriter::new(fs::File::create(out.join("firefox.zip")).unwrap());
     for name in [
         "manifest.json",
         "background.js",
         "playback.js",
         "limits.js",
+        "file-types.js",
         "lesson.js",
         "materials.js",
         "scan.js",

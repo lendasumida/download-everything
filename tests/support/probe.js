@@ -332,6 +332,21 @@ async function runProbe(url,phase) {
       await delay(1450);
       await check("Descartados sinais atrasados da aula anterior",()=>results.revision===revision &&
         !results.items.some(f=>f.url.endsWith("/outra.pdf")) && !results.protectedMedia && !settings.following,500);
+      const oldId=results.selectionId, before=results.items.length;
+      addFormats({selectionId:oldId,items:[{name:"Antigo",kind:"video",url:url+"/antigo.mp4",format:"1"}]});
+      await check("Formato atrasado não reaparece após mudar de aula",()=>results.items.length===before,500);
+      const rejected=new Promise(resolve=>{
+        const check=({data})=>{
+          if(data.type==="error" || data.type==="accepted") {
+            bridge.removeEventListener("message",check);
+            resolve(data.type);
+          }
+        };
+        bridge.addEventListener("message",check);
+      });
+      send("download",{selectionId:oldId,revision:results.revision,indexes:[...chosen]});
+      if (await Promise.race([rejected,delay(2500)])!=="error") throw new Error("Ação de outra aula passou pela ponte");
+      log("OK  A ação da aula anterior expirou");
       log("PLAYBACK_OK");
     } else if(phase==="radix"){
       await check("Canal nativo com o Firefox",()=>settings.connected,32000);
