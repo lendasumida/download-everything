@@ -234,6 +234,17 @@ function badge(text, title, color = "#ce3b08") {
   browser.action.setTitle({ title });
 }
 
+function forgetScan() {
+  const tab=sourceTab, key=currentScan?.documentKey;
+  generation++;
+  stopPlayback();
+  stopFollowing();
+  currentScan=null;
+  sourceTab=undefined;
+  // Drop references to export controls and lesson buttons in the source tab.
+  if (tab!==undefined && key) browser.tabs.sendMessage(tab,{type:"forgetScan",documentKey:key}).catch(()=>{});
+}
+
 function connect() {
   if (port) return port;
   const link = browser.runtime.connectNative(HOST);
@@ -260,10 +271,13 @@ function connect() {
         else stopFollowing();
         return;
       }
+      if (msg.cmd==="forget") {
+        if (msg.scanId && msg.scanId===currentScan?.scanId) forgetScan();
+        return;
+      }
       if (msg.cmd === "off") {
-        stopPlayback();
         connected = false;
-        stopFollowing();
+        forgetScan();
         link.disconnect();
         port = null;
         return;
@@ -344,10 +358,7 @@ function connect() {
     port = null;
     const wasConnected = connected;
     connected = false;
-    stopPlayback();
-    stopFollowing();
-    currentScan = null;
-    sourceTab = undefined;
+    forgetScan();
     if (!wasConnected && link.error) {
       badge("!", "Abra o Download Everything no Windows e tente novamente.", "#ba4633");
     }

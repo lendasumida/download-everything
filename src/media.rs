@@ -287,7 +287,7 @@ impl PlayerObservation {
 
 impl Scan {
     // Only allow counts, static states and version digits across the clipboard boundary.
-    pub fn diagnostic(&self, version: &str) -> String {
+    pub fn diagnostic(&self, version: &str, focus: Option<&str>) -> String {
         let version: String = version
             .chars()
             .filter(|c| c.is_ascii_digit() || *c == '.')
@@ -316,6 +316,9 @@ impl Scan {
             ),
         ];
         for p in &self.players {
+            if focus.is_some_and(|id| id != p.id) {
+                continue;
+            }
             let mut state = vec![match p.access.as_str() {
                 "full" => "Player acessível",
                 "partial" => "Acesso parcial",
@@ -641,9 +644,22 @@ mod tests {
             "scanId":"secret","url":"https://private.test/t","title":"secret",
             "players":[{"id":"private","title":"secret","access":"partial","protection":"none","sources":["https://private.test/t"]}]
         })).unwrap();
-        let msg = scan.diagnostic("0.5.0secret");
+        let msg = scan.diagnostic("0.5.0secret", None);
         assert!(msg.contains("1 player") && msg.contains("Acesso parcial"));
         assert!(!msg.contains("private") && !msg.contains("secret") && !msg.contains("http"));
+    }
+
+    #[test]
+    fn player_report_shows_only_the_requested_state() {
+        let scan: Scan = serde_json::from_value(serde_json::json!({"players":[
+            {"id":"abc","access":"partial","protection":"none"},
+            {"id":"private","access":"full","protection":"indicated","title":"secret"}
+        ]}))
+        .unwrap();
+        let msg = scan.diagnostic("0.5.0", Some("abc"));
+        assert!(
+            msg.contains("Acesso parcial") && !msg.contains("proteção") && !msg.contains("abc")
+        );
     }
 
     #[test]

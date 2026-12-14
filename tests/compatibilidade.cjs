@@ -43,7 +43,7 @@ const video=()=>node("video",{src:mainUrl},{currentSrc:mainUrl,paused:false,read
 function extension(){
   const noop=()=>{},events={addListener:noop};
   const browser={webRequest:{onResponseStarted:events},runtime:{onMessage:events},
-    permissions:{onRemoved:events},tabs:{onUpdated:events,onActivated:events,onRemoved:events},
+    permissions:{onRemoved:{addListener:fn=>{ctx.revoke=fn;}}},tabs:{onUpdated:events,onActivated:events,onRemoved:events},
     windows:{onFocusChanged:events},action:{setBadgeText:noop,setTitle:noop,setBadgeBackgroundColor:noop}};
   const ctx={browser,URL,TextEncoder,setTimeout:noop,clearTimeout:noop,lessonPage:()=>false};
   const code=source("file-types.js")+"\n"+source("limits.js")+"\n"+source("playback.js")+"\n"+source("background.js").split("browser.action.onClicked")[0];
@@ -58,6 +58,36 @@ function extension(){
 function entry(url,type="image/jpeg"){
   return {url,method:"GET",type:"xmlhttprequest",tabId:1,frameId:0,documentUrl:page,statusCode:200,
     responseHeaders:[{name:"Content-Type",value:type}]};
+}
+async function releaseAfterUse() {
+  for (const reason of ["forget","off","disconnect","revoke"]) {
+    const api=extension();
+    let message,disconnected;
+    const port={postMessage(){},disconnect(){},
+      onMessage:{addListener:f=>{message=f;}},onDisconnect:{addListener:f=>{disconnected=f;}}};
+    api.browser.runtime.connectNative=()=>port;
+    api.browser.tabs.sendMessage=async()=>{};
+    api.browser.permissions.remove=async()=>{};
+    api.browser.permissions.contains=async()=>false;
+    api.connect();
+    runInNewContext('currentScan={scanId:"test",items:[]}; sourceTab=1',api);
+    api.observe(entry("https://cdn.test/f.pdf","application/pdf"));
+    assert(api.responses.size>0);
+    if (reason==="disconnect") disconnected();
+    else if (reason==="revoke") {
+      api.revoke({origins:["https://*/*"]});
+      await Promise.resolve();await Promise.resolve();
+    } else {
+      if (reason==="forget") {
+        await message({cmd:reason,scanId:"old"});
+        assert(api.responses.size,"uma ordem obsoleta não apaga o inventário atual");
+      }
+      await message({cmd:reason,scanId:"test"});
+    }
+    assert.equal(api.responses.size,0,"sem metadados após "+reason);
+    assert(runInNewContext('!following && !playback && !documents.size && watched===-1',api),reason);
+    if (reason!=="revoke") assert(runInNewContext('currentScan===null && sourceTab===undefined',api),reason);
+  }
 }
 function earlyResponses() {
   const api=extension(), url="https://cdn.test/early",origin="https://aula.test/frame";
@@ -210,6 +240,7 @@ async function observeAnchors(){
 async function main(){
   await observeAnchors();
   earlyResponses();
+  await releaseAfterUse();
   manifestOverridesDomHint();
   extensionlessFiles();
   for (const reverse of [false,true]) {

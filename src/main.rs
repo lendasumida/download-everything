@@ -472,6 +472,9 @@ impl Manager {
             "actions":scan.actions,"context":scan.context,"hotmart":scan.hotmart,"protectedMedia":scan.protected_media,"players":scan.players,"lessonPanel":scan.lesson_panel,
             "canExpand":discovery::eligible(&scan),"sitePreview":site_search::preview(&scan),
             "searching":self.resolver.is_some(),"videoMessage":self.video_message}));
+        if !browser {
+            self.forget_firefox_scan();
+        }
         self.gallery = Some(scan);
         Ok(())
     }
@@ -734,6 +737,14 @@ impl Manager {
         self.cancel_extra();
         self.post(json!({"type":"playbackStatus","state":"changed","selectionId":self.selection}));
     }
+    fn forget_firefox_scan(&self) {
+        if self.firefox_version != env!("CARGO_PKG_VERSION") {
+            return;
+        }
+        if let Some(id) = self.gallery.as_ref().and_then(|scan| scan.scan_id.as_ref()) {
+            let _ = self.send(json!({"cmd":"forget", "scanId":id}));
+        }
+    }
     fn stop_playback(&mut self) {
         if let Some(id) = self.playback.take() {
             let _ = self.send(json!({"cmd":"observePlayback","active":false,"scanId":id}));
@@ -838,6 +849,7 @@ impl Manager {
             "stop" => self.stop_scan(),
             "finishReader" if msg["selectionId"] == self.selection => self.finish_reader(),
             "clearGallery" => {
+                self.forget_firefox_scan();
                 self.stop_playback();
                 self.stop_following();
                 self.stop_scan();
@@ -875,13 +887,18 @@ impl Manager {
                     .gallery
                     .as_ref()
                     .context("Analise uma página primeiro.")?;
-                let report = scan.diagnostic(&self.firefox_version);
+                let focus = msg["player"].as_str();
+                ensure!(
+                    focus.is_none_or(|id| scan.players.iter().any(|p| p.id == id)),
+                    "O vídeo mudou. Atualize a análise."
+                );
+                let report = scan.diagnostic(&self.firefox_version, focus);
                 if command == "copyDiagnostic" {
                     copy(&report)?;
                     self.post(json!({"type":"note","message":"Diagnóstico copiado."}));
                 } else {
                     self.post(
-                        json!({"type":"diagnostic","selectionId":self.selection,"report":report}),
+                        json!({"type":"diagnostic","selectionId":self.selection,"report":report,"player":focus}),
                     );
                 }
             }

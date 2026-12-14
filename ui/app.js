@@ -542,7 +542,7 @@ function showLessonStatus() {
 }
 $("diagnosticButton").onclick=()=>send("diagnostic",{selectionId:results.selectionId});
 $("copyDiagnostic").onclick=()=>{
-  send("copyDiagnostic",{selectionId:results.selectionId});
+  send("copyDiagnostic",{selectionId:results.selectionId,player:$("diagnostic").selectedPlayer});
   $("diagnostic").close();
 };
 $("observePlayback").onclick=()=>send("observePlayback",{
@@ -638,6 +638,7 @@ function setResults(msg) {
   const keepQueue=msg?.automatic && page==="downloads";
   const picked=same ? new Set([...chosen].map(i=>identity(results.items[i]))) : new Set();
   const preferred=new Set(same ? [...selectedSize.values()].map(i=>identity(results.items[i])) : []);
+  if (msg?.selectionId!==results?.selectionId) $("diagnostic").close();
   if (!msg?.automatic) for (const d of document.querySelectorAll("dialog[open]")) d.close();
   else $("viewer").close();
   chosen.clear();
@@ -1070,6 +1071,8 @@ function playerRow(p) {
     const help=el("button","linkBtn","Opções da Hotmart");
     help.onclick=$("hotmartHelp").onclick;
     row.append(help);
+  } else {
+    row.append(button("info","Diagnóstico deste vídeo",()=>send("diagnostic",{selectionId:results.selectionId,player:p.id})));
   }
   return row;
 }
@@ -1410,6 +1413,8 @@ bridge.addEventListener("message", ({data}) => {
       break;
     case "diagnostic":
       if (results?.selectionId===data.selectionId) {
+        $("diagnostic").selectedPlayer=data.player;
+        $("diagnosticTitle").textContent=data.player?"Diagnóstico do vídeo":"Diagnóstico da análise";
         $("diagnosticReport").textContent=data.report;
         $("diagnostic").showModal();
       }

@@ -231,6 +231,12 @@ async function runProbe(url,phase) {
       const states=()=>$("results").textContent;
       await check("Causas independentes sem bloquear filme ou anexos",()=>chosen.size===0 && shown.length===4 &&
         /proteção/.test(states()) && /acesso recusado/i.test(states()) && /tempo/i.test(states()),800);
+      setResults({...lesson,hotmart:false,players:observed,items:[...docs]});
+      click("[data-group=video] .playerRow button");
+      await check("Diagnóstico do player escolhido sem identificador",()=>$("diagnostic").open &&
+        $("diagnosticTitle").textContent==="Diagnóstico do vídeo" && /Acesso parcial/.test($("diagnosticReport").textContent) &&
+        !$("diagnosticReport").textContent.includes("https:"),1000);
+      $("diagnostic").close();
       log("NOTICES_OK");
     } else if (phase==="site_search"){
       const before=jobs.length, extra=()=>results.items.filter(f=>f.expanded);

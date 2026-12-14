@@ -26,7 +26,14 @@
     return {id,title:label};
   }
   browser.runtime.onMessage.addListener((msg,sender)=>{
-    if (msg.type!=="showControl" || sender.id!==browser.runtime.id || sender.tab) return;
+    if (sender.id!==browser.runtime.id || sender.tab) return;
+    if (msg.type==="forgetScan" && msg.documentKey===globalThis.__deDocument?.id) {
+      records.clear();
+      globalThis.__deMaterials?.begin();
+      delete globalThis.__deResponseTypes;
+      return;
+    }
+    if (msg.type!=="showControl") return;
     const item=records.get(msg.id);
     if (!item || item.page!==location.href || title(item.el)!==item.label ||
         globalThis.__deDocument?.id!==msg.documentKey) return Promise.resolve(false);
