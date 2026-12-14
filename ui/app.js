@@ -199,7 +199,13 @@ function changePage(next,kind=category) {
   if (page==="downloads") renderJobs();
   if (page!=="explore") $("toast").hidden=true;
 }
+function finishReader() {
+  if (results?.readerActive) send("finishReader",{selectionId:results.selectionId});
+}
+$("finishReader").onclick=finishReader;
+$("useFirefox").onclick=()=>$("connect").click();
 function openHome() {
+  finishReader();
   if (!busy && !entering) $("url").value="";
   entering=true;
   loading(busy);
@@ -476,6 +482,8 @@ function playbackControl() {
 }
 function showMediaStatus() {
   const playbackMessage=playbackControl();
+  $("finishReader").hidden=!results.readerActive;
+  $("useFirefox").hidden=!results.login || results.browser;
   showLessonStatus();
   const {browser,hotmart,protectedMedia,blocked,items,searching,videoMessage}=results;
   const unavailable=hotmart && !items.some(i=>i.kind==="video") && !(browser && results.players?.length);
@@ -495,6 +503,7 @@ function showMediaStatus() {
   }
   if (detailed && browser && !searching && !videoMessage) message="";
   if (playbackMessage && (!protectedMedia || detailed) && (!searching || results.playback==="permission")) message=playbackMessage;
+  if (results.login && !browser) message="Esta página pede login. Abra a página no Firefox e pressione Alt + Shift + D.";
   $("mediaStatus").hidden=!message;
   $("mediaStatus").classList.toggle("protected",!!protectedMedia);
   $("mediaStatusText").textContent=message || "";
@@ -841,6 +850,7 @@ $("sideDownload").onclick=()=>download([sideIndex]);
 wideScreen.addEventListener("change",()=>syncInspector());
 
 function view(index) {
+  finishReader();
   if (settings.following) send("follow",{active:false});
   previewIndex=index;
   const item=results.items[index];
@@ -1288,6 +1298,12 @@ bridge.addEventListener("message", ({data}) => {
     case "settings": configure(data); break;
     case "loading": loading(data.active); break;
     case "gallery": setResults(data); break;
+    case "readerEnd":
+      if (results?.selectionId===data.selectionId) {
+        results.readerActive=false;
+        $("finishReader").hidden=true;
+      }
+      break;
     case "diagnostic":
       if (results?.selectionId===data.selectionId) {
         $("diagnosticReport").textContent=data.report;

@@ -22,6 +22,11 @@ fn main() {
         }
     }
     kinds.push_str("_ => None }}\n");
+    kinds.push_str("pub fn mime_ext(mime:&str) -> Option<&'static str> {match mime {\n");
+    for (mime, ext) in table["mime"].as_object().unwrap() {
+        kinds.push_str(&format!("{mime:?} => Some({:?}),\n", ext.as_str().unwrap()));
+    }
+    kinds.push_str("_ => None }}\n");
     fs::write(out.join("file_types.rs"), kinds).unwrap();
     let mut zip = ZipWriter::new(fs::File::create(out.join("firefox.zip")).unwrap());
     for name in [

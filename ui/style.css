@@ -150,7 +150,7 @@ body:not(.dark) .seascape img{transform:translateY(50%)}
 #jobFilters{width:240px;display:grid;gap:11px;padding:16px}
 #jobFilters .linkBtn{justify-self:start}
 #observePlayback[aria-pressed=true]{color:var(--orange-ink);background:var(--hover)}
-@media(max-width:1150px){.selecting #observePlayback span,.selecting #galleryFollow span{display:none}}
+@media(max-width:1150px){.selecting #finishReader span,.selecting #observePlayback span,.selecting #galleryFollow span{display:none}}
 @media(max-width:990px){#observePlayback span{display:none}}
 .selectBar{flex:none;gap:10px;height:var(--hit);margin:0 0 4px;font-size:var(--label);color:var(--dim)}
 .check{gap:10px;cursor:pointer;min-height:var(--hit)}

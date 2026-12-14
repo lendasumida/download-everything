@@ -227,6 +227,7 @@ pub struct Scan {
     pub players: Vec<PlayerObservation>,
     pub protected_media: bool,
     pub hotmart: bool,
+    pub login: bool,
     pub lesson_panel: Option<LessonPanel>,
 }
 
@@ -610,6 +611,14 @@ mod tests {
         let msg = scan.diagnostic("0.5.0secret");
         assert!(msg.contains("1 player") && msg.contains("Acesso parcial"));
         assert!(!msg.contains("private") && !msg.contains("secret") && !msg.contains("http"));
+    }
+
+    #[test]
+    fn manual_response_rejects_ambiguous_and_incompatible_files() {
+        assert_eq!(mime_ext("video/mp4"), Some("mp4"));
+        assert_eq!(mime_ext("application/dash+xml"), Some("mpd"));
+        assert!(mime_ext("text/html").is_none());
+        assert!(fragment("clip.m4s"));
     }
 
     #[test]

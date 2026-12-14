@@ -613,7 +613,7 @@
   limits.items+=list.dropped;
   limits.sources+=streams.dropped;
   limited ||= limits.sources>0 || limits.items>0;
-  return {documentKey:scope?.id,title:document.title.slice(0,250),url:location.href.slice(0,8192),items,limited,limits,
+  return {login:!!document.querySelector?.('input[type="password"]'),documentKey:scope?.id,title:document.title.slice(0,250),url:location.href.slice(0,8192),items,limited,limits,
     blocked:blocked.size,protectedMedia,hotmart,players,streams:[...streams.values()],
     streamRanks:Array.from(streams.keys(),url=>streams.sizes.get(url).rank)};
 })();

@@ -119,6 +119,36 @@ class Handler(BaseHTTPRequestHandler):
         elif path=="/fixture.js":
             data,kind=(ROOT/".tools/radix-test/fixture.js").read_bytes(),"text/javascript; charset=utf-8"
         elif path=="/materiais": data,kind=LESSON,"text/html; charset=utf-8"
+        elif path=="/delayed":
+            data,kind=b"""<!doctype html><meta charset=utf-8><title>Loading test</title>
+            <a href="/antes.pdf">Antes</a>
+            <img src="/mini-350x200.svg" width="350" height="200">
+            <script>
+            setTimeout(()=>fetch('/clip?id=15'),2100);
+            setTimeout(()=>{
+              document.querySelector("img").srcset="/mini-350x200.svg 350w, /grande-1400x800.svg 1400w";
+              document.body.insertAdjacentHTML('beforeend','<a href="/depois.pdf">Novo</a><a href="/depois.pdf">Repetido</a>');
+              fetch('/tabela');
+            },3100);
+            </script>""","text/html"
+        elif path=="/tabela":
+            data,kind=b"fixture","application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        elif path=="/clip":
+            data,kind=b"fixture","video/mp4"
+        elif path=="/real.pdf":
+            data,kind=b"%PDF-1.4\n%%EOF\n","application/pdf"
+        elif path=="/login.pdf":
+            data,kind=b'<title>Login</title><form><input type="password"></form>',"text/html"
+        elif path=="/outra-pagina":
+            data,kind=b'<title>Fim</title><a href="/unico.zip">OK</a>',"text/html"
+        elif path=="/muda":
+            data,kind=b"""<title>Inicio</title><a href="/primeiro.pdf">Um</a>
+            <script>setTimeout(()=>{history.pushState({},'', '/fora');document.body.insertAdjacentHTML('beforeend','<a href="/mistura.pdf">Outra</a>')},2500)</script>""","text/html"
+        elif path=="/redirecionar":
+            self.send_response(302)
+            self.send_header("Location","/delayed")
+            self.end_headers()
+            return
         elif path=="/playback":
             data,kind=("""<!doctype html><meta charset="utf-8"><title>Teste de reprodução</title>
             <a href="/roteiro.pdf">Material</a><video title="Primeiro" muted autoplay></video>
@@ -465,7 +495,7 @@ def media():
 if __name__=="__main__":
     parser=argparse.ArgumentParser()
     parser.add_argument("--release",action="store_true",help="Use the separately staged static probe under target/isolated release")
-    parser.add_argument("mode",choices=["manual","firefox","media","notices","materials","gallery","panels","retry","radix","playback","design","all"],default="all",nargs="?")
+    parser.add_argument("mode",choices=["manual","firefox","media","notices","materials","gallery","panels","retry","radix","playback","manual_late","design","all"],default="all",nargs="?")
     mode=parser.parse_args().mode
     LOG.write_text("",encoding="utf-8")
     (DATA/"sem-integracao").unlink(missing_ok=True)
@@ -478,6 +508,7 @@ if __name__=="__main__":
         if mode in ("notices","all"): scenario("notices")
         if mode in ("design","all"): scenario("design")
         if mode=="gallery": scenario("gallery")
+        if mode in ("manual_late","all"): scenario("manual_late")
         if mode in ("manual","all"): manual()
         if mode in ("panels","all"): panels()
         if mode in ("materials","all"): firefox(materials=True)

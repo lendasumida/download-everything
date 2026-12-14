@@ -306,6 +306,38 @@ async function runProbe(url,phase) {
       await check("Vídeo público baixado na qualidade escolhida",()=>jobs.some(j=>j.state==="done"&&j.name.includes("144p")&&j.name.endsWith(".mp4")),115000);
       await shot("11-videos");
       log("MEDIA_OK");
+    } else if (phase==="manual_late"){
+      const row=name=>results?.items.find(f=>f.name===name);
+      const first=jobs.length;
+      input(url+"/redirecionar");
+      await check("Página inicial disponível antes do anexo tardio",()=>!busy && row("antes.pdf") && !row("depois.pdf"),14000);
+      click("[data-group=document] .select input");
+      $("filter").value="antes";
+      render(true);
+      const original=results.selectionId;
+      await check("PDF tardio, mídia e planilha vindas da rede",()=>row("depois.pdf") && results.items.some(i=>i.url.endsWith("clip?id=15") && i.ext==="mp4" && i.kind==="video") &&
+        results.items.some(i=>i.url.endsWith("/tabela") && i.ext==="xlsx" && i.kind==="document"),8500);
+      await check("Filtro, seleção e identidade preservados",()=>chosen.size===1 && results.items[[...chosen][0]].name==="antes.pdf" &&
+        results.items.filter(f=>f.url.endsWith("/depois.pdf")).length===1 && $("filter").value==="antes" && results.selectionId===original,1000);
+      await check("Uma imagem com a versão maior primeiro",()=>families.filter(g=>g.section==="image").length===1 &&
+        families.some(g=>g.indexes.length===2 && results.items[g.indexes[0]].width>=1400),1500);
+      await check("Leitor encerra dentro do prazo",()=>results.readerActive===false,8500);
+      input(url+"/real.pdf");
+      await check("Resposta PDF confirmada pelo servidor",()=>!busy && results.url.endsWith("/real.pdf") && row("real.pdf")?.kind==="document",6500);
+      input(url+"/login.pdf");
+      await check("Login com endereço PDF não é documento",()=>!busy && results.url.endsWith("/login.pdf") &&
+        results.login && !results.items.some(i=>i.kind==="document") && !$("useFirefox").hidden,12000);
+      input(url+"/muda");
+      await check("Leitura antes da mudança de rota",()=>row("primeiro.pdf") && !busy,12000);
+      await delay(3100);
+      await check("Mudança de rota não mistura resultados",()=>!row("mistura.pdf")&&!results.readerActive,2000);
+      input(url+"/delayed");
+      await check("Primeiro link carregado",()=>row("antes.pdf") && !busy,10000);
+      input(url+"/outra-pagina");
+      await check("Segundo link substitui o primeiro",()=>row("unico.zip") && !busy,10000);
+      await delay(3300);
+      await check("Leitura cancelada não retorna nem baixa nada",()=>!row("depois.pdf")&&!row("antes.pdf")&&jobs.length===first,500);
+      log("MANUAL_LATE_OK");
     } else if(phase==="playback"){
       bridge.addEventListener("message",({data})=>{if(data.type==="error") log("ERRO "+data.message);});
       await check("Canal nativo com o Firefox",()=>settings.connected,32000);

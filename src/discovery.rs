@@ -23,6 +23,9 @@ fn public_host(url: &url::Url) -> bool {
 }
 pub fn eligible(scan: &Scan) -> bool {
     !scan.protected_media
+        && !scan.login
+        && !scan.expired
+        && !scan.players.iter().any(|p| p.unavailable())
         && !scan.hotmart
         && web_url(&scan.url).is_some_and(|u| {
             let h = u.domain().unwrap_or_default();
@@ -185,6 +188,27 @@ pub async fn search(page: String, include_player: bool) -> Vec<Media> {
         items.extend(photos);
     }
     items
+}
+
+/// Keep a confirmed higher resolution when a responsive image switches
+/// back to its thumbnail. Use the current DOM as authority for removals.
+pub fn preserve_images(previous: &Scan, next: &mut Scan) {
+    let old: HashMap<_, _> = previous
+        .items
+        .iter()
+        .filter(|f| f.kind == "image")
+        .map(|f| (f.url.as_str(), f))
+        .collect();
+    for f in next.items.iter_mut().filter(|f| f.kind == "image") {
+        if let Some(prior) = old.get(f.url.as_str())
+            && prior.width > f.width
+            && prior.height > 0
+        {
+            f.width = prior.width;
+            f.height = prior.height;
+            f.original |= prior.original;
+        }
+    }
 }
 
 pub fn merge(existing: &mut Vec<Media>, files: Vec<Media>) -> (usize, usize) {

@@ -8,6 +8,7 @@ mod origin;
 #[cfg(feature = "probe")]
 #[path = "../tests/support/probe.rs"]
 mod probe;
+mod responses;
 mod video;
 mod views;
 
@@ -52,6 +53,9 @@ enum AppEvent {
     Reveal,
     Loaded(u64, bool, i32),
     Inspect(u64),
+    ReaderUpdate(Box<views::ReaderUpdate>),
+    ReaderDirty(u64),
+    ReaderEnd(u64),
     Scan(u64, Result<Scan, String>),
     Download(String, download::Update),
     Formats(u64, video::Resolved),
@@ -230,7 +234,7 @@ fn start() -> Result<()> {
 
 struct Manager {
     panel: WebView,
-    reader: Option<WebView>,
+    reader: Option<views::Reader>,
     window: Window,
     rt: Handle,
     proxy: Proxy,
@@ -296,7 +300,15 @@ impl Manager {
             .send(data)
             .map_err(|_| anyhow::anyhow!(err))
     }
+    fn finish_reader(&mut self) {
+        if self.reader.as_ref().is_some_and(|r| r.page.is_some()) {
+            self.epoch += 1;
+            self.reader.take();
+            self.post(json!({"type":"readerEnd","selectionId":self.selection}));
+        }
+    }
     fn stop_scan(&mut self) {
+        self.finish_reader();
         self.epoch += 1;
         self.lookup = None;
         let matching = self.matcher.take();
@@ -342,7 +354,9 @@ impl Manager {
             "A galeria chegou ao limite de arquivos."
         );
         let page = scan.url.clone();
-        let include_player = video::sources(scan).is_empty();
+        let include_player =
+            !scan.items.iter().any(|f| !f.format.is_empty()) && self.resolver.is_none();
+        self.finish_reader();
         // Keep the user's requested page stable while the public probes run.
         self.stop_playback();
         self.stop_following();
@@ -359,7 +373,10 @@ impl Manager {
     }
     fn display(&mut self, mut scan: Scan, browser: bool, automatic: bool) -> Result<()> {
         self.cancel_extra();
-        self.stop_scan();
+        let reading = !browser && scan.revision > 0 && self.reader.is_some();
+        if !reading {
+            self.stop_scan();
+        }
         if !browser {
             scan.scan_id = None;
         }
@@ -373,7 +390,17 @@ impl Manager {
                 self.reveal();
             }
         }
-        let targets = video::sources(&scan);
+        if reading
+            && automatic
+            && let Some(old) = self.gallery.as_ref()
+        {
+            discovery::preserve_images(old, &mut scan);
+        }
+        let targets = if scan.login {
+            vec![]
+        } else {
+            video::sources(&scan)
+        };
         let reuse = automatic
             && !targets.is_empty()
             && self
@@ -414,13 +441,15 @@ impl Manager {
             }
         }
         let updating = self.playback.is_some() && scan.scan_id == self.playback && automatic;
-        let previous = updating.then(|| self.selection.clone());
+        let previous = (updating || reading && automatic).then(|| self.selection.clone());
         if !updating {
             self.stop_playback();
         }
-        self.selection = uuid::Uuid::new_v4().to_string();
+        if !reading || !automatic {
+            self.selection = uuid::Uuid::new_v4().to_string();
+        }
         self.post(json!({"type":"gallery","url":scan.url,"title":scan.title,"browser":browser,"selectionId":self.selection,
-            "previousSelection":previous,"revision":scan.revision,"automatic":automatic,"items":scan.items,"blocked":scan.blocked,"limited":scan.limited,"limits":scan.limits,
+            "previousSelection":previous,"revision":scan.revision,"readerActive":reading,"login":scan.login,"automatic":automatic,"items":scan.items,"blocked":scan.blocked,"limited":scan.limited,"limits":scan.limits,
             "hotmart":scan.hotmart,"protectedMedia":scan.protected_media,"players":scan.players,"lessonPanel":scan.lesson_panel,
             "canExpand":discovery::eligible(&scan),
             "searching":self.resolver.is_some(),"videoMessage":self.video_message}));
@@ -774,6 +803,7 @@ impl Manager {
             }
             "expand" => self.more(&msg)?,
             "stop" => self.stop_scan(),
+            "finishReader" if msg["selectionId"] == self.selection => self.finish_reader(),
             "clearGallery" => {
                 self.stop_playback();
                 self.stop_following();
@@ -851,6 +881,49 @@ impl Manager {
         }
         Ok(())
     }
+    fn reader_update(&mut self, mut update: views::ReaderUpdate) -> Result<()> {
+        let id = update.epoch;
+        let Some(reader) = self.reader.as_mut() else {
+            return Ok(());
+        };
+        if !reader.accept(&mut update) {
+            self.finish_reader();
+            return Ok(());
+        }
+        let automatic = reader.page.is_some();
+        match update.scan {
+            Ok(Some(mut scan)) => {
+                if let Some(index) = self.lookup {
+                    return self.compare(id, index, scan);
+                }
+                if video::standalone(&self.requested) && !video::standalone(&scan.url) {
+                    scan.streams.insert(0, self.requested.clone());
+                }
+                let done = scan.login;
+                let url = scan.url.clone();
+                if let Err(err) = self.display(scan, false, automatic) {
+                    self.stop_scan();
+                    return Err(err);
+                }
+                if let Some(reader) = &mut self.reader {
+                    reader.page = Some(url);
+                }
+                if done {
+                    self.finish_reader();
+                    return Ok(());
+                }
+            }
+            Ok(None) => {}
+            Err(_) if automatic => {
+                self.finish_reader();
+                return Ok(());
+            }
+            Err(err) => return self.event(AppEvent::Scan(id, Err(err))),
+        }
+        views::later(&self.rt, self.proxy.clone(), 500, AppEvent::Inspect(id));
+        Ok(())
+    }
+
     fn event(&mut self, event: AppEvent) -> Result<()> {
         match event {
             AppEvent::Ui(m) => self.ui(m)?,
@@ -886,12 +959,36 @@ impl Manager {
                         AppEvent::Scan(id, Err(message)),
                     );
                 } else {
-                    views::later(&self.rt, self.proxy.clone(), 1450, AppEvent::Inspect(id));
+                    let delay = if self.lookup.is_some() { 1450 } else { 550 };
+                    views::later(&self.rt, self.proxy.clone(), delay, AppEvent::Inspect(id));
+                    views::later(&self.rt, self.proxy.clone(), 8000, AppEvent::ReaderEnd(id));
                 }
             }
-            AppEvent::Inspect(id) if id == self.epoch => {
-                if let Some(reader) = &self.reader {
-                    views::inspect(reader, id, self.proxy.clone())?;
+            AppEvent::Inspect(id) | AppEvent::ReaderDirty(id) if id == self.epoch => {
+                if let Some(reader) = &mut self.reader {
+                    if matches!(event, AppEvent::ReaderDirty(_)) {
+                        reader.dirty();
+                    }
+                    if let Err(err) = reader.inspect(id, self.proxy.clone()) {
+                        self.stop_scan();
+                        return Err(err);
+                    }
+                }
+            }
+            AppEvent::ReaderUpdate(update) if update.epoch == self.epoch => {
+                self.reader_update(*update)?
+            }
+            AppEvent::ReaderEnd(id) if id == self.epoch && self.reader.is_some() => {
+                if self.reader.as_ref().is_some_and(|r| r.page.is_some()) {
+                    self.finish_reader();
+                } else {
+                    self.event(AppEvent::Scan(
+                        id,
+                        Err(
+                            "A página mudou antes de concluir a leitura. Use a aba do Firefox."
+                                .into(),
+                        ),
+                    ))?;
                 }
             }
             AppEvent::Scan(id, result) if id == self.epoch && self.reader.is_some() => match result
