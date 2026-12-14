@@ -248,7 +248,10 @@
     const fid=placeholder ? group() : d.family ?? group();
     const poster=absolute(d.poster,base);
     const baseName=d.attachment || (extOf(param)?param:"") || (extOf(d.label)?d.label:"") || raw || d.label || (embedded?"incorporado-"+(list.size+1):u.hostname.replaceAll(".","-"));
-    const name=String(baseName).slice(0,180);
+    let name=String(baseName).slice(0,180);
+    if (source==="Rede" && d.ext && !d.attachment && extOf(name)!==d.ext && byExt.has(extOf(name))) {
+      name=name.replace(/\.[a-zA-Z0-9]{1,16}$/,"")+"."+d.ext;
+    }
     const label=String(d.title||"").trim().slice(0,130);
     const origin=d.origin || "";
     const item={url:href,origin, name:ext && extOf(name)!==ext && !byExt.has(extOf(name)) ? name+"."+ext : name, label, kind, source, width:w, height:h, ext,
@@ -650,7 +653,8 @@
   limits.sources+=streams.dropped;
   limited ||= limits.sources>0 || limits.items>0;
   const login=!!document.querySelector?.('input[type="password"]');
+  const ordered=streams.prioritizedKeys();
   return {actions,links:login || protectedMedia || hotmart ? [] : [...links],linksTruncated,context:context?.type||"",login,documentKey:scope?.id,title:document.title.slice(0,250),url:location.href.slice(0,8192),items,limited,limits,
-    blocked:blocked.size,protectedMedia,hotmart,players,streams:[...streams.values()],
-    streamRanks:Array.from(streams.keys(),url=>streams.sizes.get(url).rank)};
+    blocked:blocked.size,protectedMedia,hotmart,players,streams:ordered,
+    streamRanks:ordered.map(url=>streams.sizes.get(url).rank)};
 })();

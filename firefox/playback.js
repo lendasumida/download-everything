@@ -53,6 +53,7 @@ async function requestPlayback(scanId) {
         candidates.add(u.protocol+"//"+u.hostname+"/*");
     }
   }
+  p.required=[...candidates];
   for (const origin of candidates) {
     if (!await browser.permissions.contains({origins:[origin]})) p.origins.push(origin);
   }

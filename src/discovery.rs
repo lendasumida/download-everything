@@ -12,12 +12,7 @@ use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 const MAX_PHOTOS: usize = 80;
 pub fn can_expand(scan: &Scan) -> bool {
-    scan.context.is_empty()
-        && !scan.protected_media
-        && !scan.login
-        && !scan.expired
-        && !scan.players.iter().any(|p| p.unavailable())
-        && !scan.hotmart
+    scan.context.is_empty() && !scan.restricted() && !scan.login && !scan.expired && !scan.hotmart
 }
 
 pub fn eligible(scan: &Scan) -> bool {

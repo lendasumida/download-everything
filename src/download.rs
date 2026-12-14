@@ -1,9 +1,8 @@
 use crate::{
     AppEvent, Proxy, data_dir,
-    media::{Media, kind, safe_name},
+    media::{Media, canonical_ext, extension, kind, mime_ext, safe_name},
 };
 use anyhow::{Context, Result, bail, ensure};
-use percent_encoding::percent_decode_str;
 use reqwest::{
     Client, StatusCode,
     header::{self, HeaderValue},
@@ -378,25 +377,7 @@ fn history() -> PathBuf {
 }
 
 fn header_name(value: &str) -> Option<String> {
-    let mut plain = None;
-    for part in value.split(';').skip(1) {
-        let Some((key, raw)) = part.trim().split_once('=') else {
-            continue;
-        };
-        let value = raw.trim().trim_matches('"');
-        if value.is_empty() {
-            continue;
-        }
-        if key.eq_ignore_ascii_case("filename*")
-            && let Some((_, s)) = value.split_once("''")
-        {
-            return Some(safe_name(&percent_decode_str(s).decode_utf8_lossy()));
-        }
-        if key.eq_ignore_ascii_case("filename") {
-            plain = Some(safe_name(value));
-        }
-    }
-    plain
+    crate::responses::filename(value).map(|s| safe_name(&s))
 }
 fn range_total(header: &str, offset: u64) -> Option<u64> {
     let (range, length) = header.strip_prefix("bytes ")?.split_once('/')?;
@@ -459,10 +440,7 @@ async fn transfer(task: &Task, client: &Client, proxy: &Proxy) -> Result<(PathBu
         .trim()
         .to_ascii_lowercase();
     let disposition = get("content-disposition");
-    if task.file.kind != "page"
-        && matches!(mime.as_str(), "text/html" | "application/xhtml+xml")
-        && !disposition.to_ascii_lowercase().starts_with("attachment")
-    {
+    if task.file.kind != "page" && matches!(mime.as_str(), "text/html" | "application/xhtml+xml") {
         bail!("O site enviou uma página em vez do arquivo. Tente pela extensão do Firefox.");
     }
     let append = status == StatusCode::PARTIAL_CONTENT;
@@ -482,29 +460,20 @@ async fn transfer(task: &Task, client: &Client, proxy: &Proxy) -> Result<(PathBu
         .filter(|v| v.as_bytes().starts_with(b"\""))
         .or_else(|| h.get(header::LAST_MODIFIED))
         .cloned();
-    let mut name = header_name(disposition).unwrap_or_else(|| task.file.name.clone());
-    if crate::media::extension(&name).is_empty() {
-        let ext = match mime.as_str() {
-            "image/jpeg" => "jpg",
-            "image/png" => "png",
-            "image/gif" => "gif",
-            "image/webp" => "webp",
-            "image/avif" => "avif",
-            "image/svg+xml" => "svg",
-            "video/webm" => "webm",
-            "video/mp4" => "mp4",
-            "audio/mpeg" => "mp3",
-            "audio/mp4" => "m4a",
-            "audio/ogg" => "ogg",
-            "text/vtt" => "vtt",
-            "application/pdf" => "pdf",
-            "application/zip" => "zip",
-            "text/css" => "css",
-            "application/javascript" | "text/javascript" => "js",
-            _ => "",
-        };
-        if !ext.is_empty() {
-            name = safe_name(&format!("{name}.{ext}"));
+    let header = header_name(disposition);
+    let mut name = header.as_ref().unwrap_or(&task.file.name).clone();
+    if let Some(ext) = mime_ext(&mime) {
+        ensure!(
+            !matches!(ext, "mpd" | "m3u8"),
+            "O link retornou uma transmissão. Analise a página para escolher a qualidade."
+        );
+        let given = extension(&name);
+        if canonical_ext(&given) != canonical_ext(ext) {
+            ensure!(
+                header.is_none() || given.is_empty(),
+                "O formato informado pelo site não corresponde ao nome do arquivo."
+            );
+            name = crate::media::response_name(name, ext);
         }
     }
     let mut output = OpenOptions::new()

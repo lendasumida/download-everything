@@ -57,7 +57,7 @@ enum AppEvent {
     ReaderUpdate(Box<views::ReaderUpdate>),
     ReaderDirty(u64),
     ReaderEnd(u64),
-    Scan(u64, Result<Scan, String>),
+    Scan(u64, Result<Box<Scan>, String>),
     Download(String, download::Update),
     Formats(u64, video::Resolved),
     Versions(u64, usize, Vec<media::Media>),
@@ -409,23 +409,21 @@ impl Manager {
                 self.reveal();
             }
         }
-        if reading
-            && automatic
-            && let Some(old) = self.gallery.as_ref()
-        {
-            discovery::preserve_images(old, &mut scan);
+        let prior = self
+            .gallery
+            .as_ref()
+            .filter(|old| automatic && (browser || reading) && old.same_document(&scan));
+        if let Some(old) = prior {
+            scan.inherit_restrictions(old);
+            if reading {
+                discovery::preserve_images(old, &mut scan);
+            }
         }
-        let targets = if scan.login {
-            vec![]
-        } else {
-            video::sources(&scan)
-        };
-        let reuse = automatic
+        let continuing = prior.is_some();
+        let targets = video::sources(&scan);
+        let reuse = continuing
             && !targets.is_empty()
-            && self
-                .gallery
-                .as_ref()
-                .is_some_and(|old| old.url == scan.url && targets == video::sources(old));
+            && prior.is_some_and(|old| targets == video::sources(old));
         if reuse {
             let prior = self.gallery.as_ref().unwrap();
             for p in &mut scan.players {
@@ -459,16 +457,16 @@ impl Manager {
                 self.video_message = video::notice(&scan).into();
             }
         }
-        let updating = self.playback.is_some() && scan.scan_id == self.playback && automatic;
-        let previous = (updating || reading && automatic).then(|| self.selection.clone());
+        let updating = self.playback.is_some() && scan.scan_id == self.playback && continuing;
+        let previous = (updating || reading && continuing).then(|| self.selection.clone());
         if !updating {
             self.stop_playback();
         }
-        if !reading || !automatic {
+        if !reading || !continuing {
             self.selection = uuid::Uuid::new_v4().to_string();
         }
         self.post(json!({"type":"gallery","url":scan.url,"title":scan.title,"browser":browser,"selectionId":self.selection,
-            "previousSelection":previous,"revision":scan.revision,"readerActive":reading,"login":scan.login,"automatic":automatic,"items":scan.items,"blocked":scan.blocked,"limited":scan.limited,"limits":scan.limits,
+            "previousSelection":previous,"continuing":continuing,"revision":scan.revision,"readerActive":reading,"login":scan.login,"automatic":automatic,"items":scan.items,"blocked":scan.blocked,"limited":scan.limited,"limits":scan.limits,
             "actions":scan.actions,"context":scan.context,"hotmart":scan.hotmart,"protectedMedia":scan.protected_media,"players":scan.players,"lessonPanel":scan.lesson_panel,
             "canExpand":discovery::eligible(&scan),"sitePreview":site_search::preview(&scan),
             "searching":self.resolver.is_some(),"videoMessage":self.video_message}));
@@ -520,6 +518,7 @@ impl Manager {
         ensure!(msg["selectionId"] == self.selection, "Atualize a seleção.");
         let index = msg["index"].as_u64().context("Imagem inválida.")? as usize;
         let scan = self.gallery.as_ref().context("Selecione uma foto.")?;
+        ensure!(!scan.expired, "Analise a aba novamente.");
         let img = scan.items.get(index).context("Foto indisponível.")?;
         let url = scan
             .items
@@ -728,13 +727,16 @@ impl Manager {
         let Some(scan) = self.gallery.as_mut() else {
             return;
         };
-        if scan.expired {
+        if scan.expired || scan.scan_id.is_none() {
             return;
         }
         scan.expired = true;
         self.playback = None;
         self.cancel_video();
         self.cancel_extra();
+        if self.lookup.is_some() || self.matcher.is_some() {
+            self.stop_scan();
+        }
         self.post(json!({"type":"playbackStatus","state":"changed","selectionId":self.selection}));
     }
     fn forget_firefox_scan(&self) {
@@ -826,6 +828,7 @@ impl Manager {
                     let id = self
                         .gallery
                         .as_ref()
+                        .filter(|s| !s.expired)
                         .and_then(|s| s.scan_id.clone())
                         .context("Use a extensão do Firefox.")?;
                     self.send(json!({"cmd":"observePlayback","active":true,"scanId":id}))?;
@@ -838,6 +841,7 @@ impl Manager {
                 let scan = self.gallery.as_ref().context("Abra a aula no Firefox.")?;
                 ensure!(
                     msg["selectionId"] == self.selection
+                        && !scan.expired
                         && scan.lesson_panel.is_some()
                         && scan.scan_id.is_some(),
                     "A análise mudou. Use Alt + Shift + D na aula."
@@ -920,6 +924,7 @@ impl Manager {
                 bridge::register(enable)?;
                 if !enable {
                     self.stop_following();
+                    self.expire_gallery();
                     let _ = self.send(json!({"cmd":"off"}));
                     self.firefox = None;
                     self.queue.offline();
@@ -982,7 +987,7 @@ impl Manager {
                 self.firefox_version.clear();
                 self.firefox = out;
                 if self.firefox.is_none() {
-                    self.stop_playback();
+                    self.expire_gallery();
                     self.following = false;
                     self.queue.offline();
                     self.show_queue();
@@ -1044,13 +1049,13 @@ impl Manager {
             AppEvent::Scan(id, result) if id == self.epoch && self.reader.is_some() => match result
             {
                 Ok(data) if self.lookup.is_some() => {
-                    self.compare(id, self.lookup.unwrap(), data)?
+                    self.compare(id, self.lookup.unwrap(), *data)?
                 }
                 Ok(mut data) => {
                     if video::standalone(&self.requested) && !video::standalone(&data.url) {
                         data.streams.insert(0, self.requested.clone());
                     }
-                    self.display(data, false, false)?;
+                    self.display(*data, false, false)?;
                 }
                 Err(_) if video::standalone(&self.requested) => self.display(
                     Scan {
@@ -1111,19 +1116,32 @@ impl Manager {
                 if !result.pending {
                     self.resolver = None;
                 }
+                let retract = result.outcome.restricts();
+                if retract {
+                    self.cancel_extra();
+                    if self.lookup.is_some() || self.matcher.is_some() {
+                        self.stop_scan();
+                    }
+                }
                 if let Some(scan) = self.gallery.as_mut() {
                     let start = scan.items.len();
-                    scan.items.extend(result.items);
-                    if let Some(player) = scan.players.iter_mut().find(|p| p.id == result.player_id)
+                    if result.player_id.is_empty()
+                        && result.outcome != video::ResolveOutcome::Ready
+                        && scan.unbound_restriction.is_empty()
                     {
-                        if player.outcome != "ready" {
-                            player.outcome = result.outcome.code().into();
-                        }
-                    } else if result.outcome != video::ResolveOutcome::Ready {
                         self.video_message = result.outcome.message().into();
                     }
-                    let msg = json!({"type":"formats","selectionId":self.selection,"items":&scan.items[start..],
-                        "players":scan.players,"message":self.video_message,"searching":result.pending});
+                    let pending = result.pending;
+                    result.apply(scan);
+                    // Deleting rows shifts local indexes. Invalidate all clicks
+                    // issued against the previous snapshot before replacing it.
+                    let old_id = retract.then(|| {
+                        std::mem::replace(&mut self.selection, uuid::Uuid::new_v4().to_string())
+                    });
+                    let msg = json!({"type":"formats","selectionId":old_id.as_ref().unwrap_or(&self.selection),
+                        "replaceWith":old_id.as_ref().map(|_|&self.selection),"protectedMedia":scan.protected_media,
+                        "items":&scan.items[if retract {0} else {start}..],
+                        "players":scan.players,"message":self.video_message,"searching":pending});
                     self.post(msg);
                 }
             }

@@ -199,10 +199,14 @@ class Handler(BaseHTTPRequestHandler):
             data,kind=b"fixture","application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
         elif path=="/clip":
             data,kind=b"fixture","video/mp4"
-        elif path=="/real.pdf":
+        elif path in ("/real.pdf","/anexo-real"):
             data,kind=b"%PDF-1.4\n%%EOF\n","application/pdf"
         elif path=="/login.pdf":
             data,kind=b'<title>Login</title><form><input type="password"></form>',"text/html"
+        elif path in ("/anexo-falso","/falso.pdf"):
+            data,kind=b'<title>Login</title><form><input type="password"></form>',"text/html; charset=utf-8"
+        elif path=="/link-falso":
+            data,kind=b'<title>Anexo</title><a href="/falso.pdf">Documento</a>',"text/html"
         elif path=="/outra-pagina":
             data,kind=b'<title>Fim</title><a href="/unico.zip">OK</a>',"text/html"
         elif path=="/muda":
@@ -255,6 +259,10 @@ class Handler(BaseHTTPRequestHandler):
         REQUESTS.append((path, start, headers.get("If-Range")))
         self.send_response(206 if start else 200)
         self.send_header("Content-Type",kind)
+        if path in ("/anexo-falso","/falso.pdf"):
+            self.send_header("Content-Disposition",'attachment; filename="Guia.pdf"')
+        if path=="/anexo-real":
+            self.send_header("Content-Disposition",'attachment; filename="Guia-real.pdf"')
         if name.endswith((".bin",".zip")): self.send_header("Content-Disposition",f'attachment; filename="{name}"')
         self.send_header("Accept-Ranges","bytes")
         self.send_header("ETag",'"teste-123"')

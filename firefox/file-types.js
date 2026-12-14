@@ -2,6 +2,10 @@
 (() => {
   "use strict";
   const types=/* TABLE */{
+  "aliases": {
+    "jpeg": "jpg", "jfif": "jpg", "tif": "tiff", "apng": "png", "m4v": "mp4", "mpg": "mpeg",
+    "oga": "ogg", "mid": "midi", "mjs": "js", "cjs": "js", "tgz": "gz", "tbz2": "bz2"
+  },
   "formats": {
     "image": "jpg jpeg jfif png apng webp gif avif bmp svg ico tiff tif heic heif jxl raw psd ai eps cdr dng cr2 nef arw exr jp2",
     "video": "mp4 m4v webm mov avi flv mkv mpeg mpg ogv 3gp wmv m2ts mts mxf vob",
@@ -86,14 +90,15 @@
   }
 }/* END TABLE */;
   const byExt=new Map(Object.entries(types.formats).flatMap(([kind,names])=>names.split(" ").map(e=>[e,kind])));
+  const canonical=ext=>Object.hasOwn(types.aliases,ext)?types.aliases[ext]:ext;
   const cleanMime=m=>String(m||"").split(";",1)[0].trim().toLowerCase();
   const suffix=name=>String(name).match(/\.([a-z0-9]{1,16})$/i)?.[1].toLowerCase()||"";
   const html=m=>["text/html","application/xhtml+xml"].includes(cleanMime(m));
   function declared(value) {
     const mime=cleanMime(value);
-    const ext=Object.hasOwn(types.mime,mime) ? types.mime[mime] :
-      (/^(?:audio|video|image|font)\//.test(mime)?mime.split("/")[1]:"");
-    return byExt.has(ext) || ext==="m3u8" || ext==="mpd" ? ext:"";
+    if (Object.hasOwn(types.mime,mime)) return types.mime[mime];
+    const [kind,subtype]=mime.split("/");
+    return ["audio","video","image","font"].includes(kind) && byExt.get(subtype)===kind ? subtype:"";
   }
   function filenameOf(disposition) {
     let name="";
@@ -114,7 +119,7 @@
     }
     const filename=filenameOf(disposition.slice(0,4096));
     const fromName=suffix(filename);
-    if (fromName && fromType && byExt.get(fromName)!==byExt.get(fromType)) return null;
+    if (fromName && fromType && canonical(fromName)!==canonical(fromType)) return null;
     const attachment=/^\s*attachment\b/i.test(disposition);
     const ext=byExt.has(fromName)?fromName:fromType;
     const kind=byExt.get(ext) || (attachment||filename?"other":"");

@@ -11,9 +11,9 @@ use tao::{
 };
 use webview2_com::{
     BasicAuthenticationRequestedEventHandler, ClientCertificateRequestedEventHandler,
-    LaunchingExternalUriSchemeEventHandler, Microsoft::Web::WebView2::Win32::*,
-    NavigationCompletedEventHandler, NavigationStartingEventHandler,
-    WebResourceResponseReceivedEventHandler, take_pwstr,
+    DownloadStartingEventHandler, LaunchingExternalUriSchemeEventHandler,
+    Microsoft::Web::WebView2::Win32::*, NavigationCompletedEventHandler,
+    NavigationStartingEventHandler, WebResourceResponseReceivedEventHandler, take_pwstr,
 };
 use windows::core::{HSTRING, Interface, PCWSTR, PWSTR, w};
 use wry::{
@@ -165,6 +165,7 @@ pub struct Reader {
     net: Rc<RefCell<crate::responses::Responses>>,
     starting: i64,
     completed: i64,
+    download: i64,
     response: i64,
     revision: u32,
     pub page: Option<String>,
@@ -184,6 +185,9 @@ impl Drop for Reader {
             let web = self.view.webview();
             let _ = web.remove_NavigationStarting(self.starting);
             let _ = web.remove_NavigationCompleted(self.completed);
+            if let Ok(extended) = web.cast::<ICoreWebView2_4>() {
+                let _ = extended.remove_DownloadStarting(self.download);
+            }
             if let Ok(extended) = web.cast::<ICoreWebView2_2>() {
                 let _ = extended.remove_WebResourceResponseReceived(self.response);
             }
@@ -318,17 +322,6 @@ pub fn reader(window: &Window, url: &str, epoch: u64, proxy: Proxy) -> Result<Re
             tracked.replace(url);
             true
         })
-        .with_download_started_handler(move |uri, path| {
-            if *current.borrow() == uri {
-                let name = path
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or_default();
-                let result = Scan::direct(&uri, name).map_err(|e| e.to_string());
-                let _ = on_file.send_event(AppEvent::Scan(epoch, result));
-            }
-            false
-        })
         .build_as_child(window)?;
     restrict(&view, true)?;
     let net = Rc::new(RefCell::new(crate::responses::Responses::default()));
@@ -337,6 +330,7 @@ pub fn reader(window: &Window, url: &str, epoch: u64, proxy: Proxy) -> Result<Re
         net: net.clone(),
         starting: 0,
         completed: 0,
+        download: 0,
         response: 0,
         revision: 0,
         page: None,
@@ -348,6 +342,33 @@ pub fn reader(window: &Window, url: &str, epoch: u64, proxy: Proxy) -> Result<Re
     // SAFETY: all registration and removal occurs on the owning UI thread.
     unsafe {
         let web = reader.view.webview();
+        web.cast::<ICoreWebView2_4>()?.add_DownloadStarting(
+            &DownloadStartingEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else {
+                    return Ok(());
+                };
+                // This view only inspects metadata. Always cancel before any
+                // fallible property read, including for downloads from frames.
+                args.SetCancel(true)?;
+                args.SetHandled(true)?;
+                let operation = args.DownloadOperation()?;
+                let mut raw = PWSTR::null();
+                operation.Uri(&mut raw)?;
+                let uri = take_pwstr(raw);
+                if *current.borrow() != uri {
+                    return Ok(());
+                }
+                operation.MimeType(&mut raw)?;
+                let mime = take_pwstr(raw);
+                operation.ContentDisposition(&mut raw)?;
+                let disposition = take_pwstr(raw);
+                let result =
+                    crate::responses::direct(&uri, &mime, &disposition).map_err(|e| e.to_string());
+                let _ = on_file.send_event(AppEvent::Scan(epoch, result.map(Box::new)));
+                Ok(())
+            })),
+            &mut reader.download,
+        )?;
         web.cast::<ICoreWebView2_2>()?
             .add_WebResourceResponseReceived(
                 &WebResourceResponseReceivedEventHandler::create(Box::new(move |_, args| {

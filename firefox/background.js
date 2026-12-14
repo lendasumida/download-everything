@@ -12,7 +12,7 @@ let sourceTab;
 let connected = false;
 let following = false;
 const followGrants=new Set();
-let followTimer;
+let followTimer, followBusy=false, followAgain=false;
 let generation = 0;
 const origins = ["http://*/*", "https://*/*"];
 
@@ -20,6 +20,7 @@ let watched = -1, dirtyTimer;
 const {Inventory,rank}=globalThis.__deLimits;
 const responses=new Inventory(900);
 function trackTab(id) {
+  if (following) generation++;
   if (watched !== id && watched >= 0) browser.tabs.sendMessage(watched,{type:"unwatch"}).catch(()=>{});
   watched=id;
   responses.clear();
@@ -98,11 +99,14 @@ function collect(frames) {
       data.actions.push({...action,frameId,documentKey:r.documentKey});
     }
     const playing=new Set();
+    // A same-URL navigation inside an iframe can keep the frame ID while
+    // restarting its element counter. Scope that counter to the document.
+    const prefix=frameId && r.documentKey ? frameId+"-"+r.documentKey.slice(-12)+"-" : frameId+"-";
     for (const p of r.players || []) {
       if (p.access==="partial" && p.sources.some(s=>loaded.has(s))) continue;
       const sources=p.sources.slice();
       if (frameId && p.access==="full" && r.players.length===1 && !sources.includes(r.url)) sources.push(r.url);
-      const id=frameId+"-"+p.id;
+      const id=prefix+p.id;
       if (p.playing) for (const s of sources) playing.add(s);
       players.put(id,{...p,id,frameId,sources},p.protection==="indicated"?7:p.playing?6:p.access==="full"?5:1);
     }
@@ -117,7 +121,7 @@ function collect(frames) {
       if (items.has(key) && items.sizes.get(key).rank>=level) continue;
       if (!items.room(level)) {items.dropped++;continue;}
       f.frameId=frameId;
-      if (f.playerId) f.playerId=frameId+"-"+f.playerId;
+      if (f.playerId) f.playerId=prefix+f.playerId;
       f.family=frameId+"-"+f.family;
       const raw=JSON.stringify(f);
       items.put(key,f,level,/[\u0080-\uffff]/.test(raw)?encoder.encode(raw).length:raw.length);
@@ -126,7 +130,7 @@ function collect(frames) {
   delete data.streamRanks;
   data.items=Array.from(items.values());
   data.players=Array.from(players.values());
-  data.streams=Array.from(streams.values());
+  data.streams=streams.prioritizedKeys();
   limits.items+=items.dropped;
   limits.sources+=streams.dropped+players.dropped;
   data.limited||=Object.values(limits).some(Boolean);
@@ -150,21 +154,32 @@ function stopFollowing() {
   trackTab(-1);
   generation++;
   clearTimeout(followTimer);
+  followTimer=null;
+  followAgain=false;
   if (connected && port) port.postMessage({type: "follow", active: false});
   if (followGrants.size) browser.permissions.remove({origins:[...followGrants]}).catch(()=>{});
   followGrants.clear();
 }
 
 function schedule() {
-  if (!connected || !following) return;
-  const token = ++generation;
-  clearTimeout(followTimer);
+  if (!connected || !following || followTimer!=null) return;
+  if (followBusy) {followAgain=true;return;}
+  // Keep the original deadline under continuous DOM and network activity.
+  // Coalesce updates that arrive during a scan into one trailing read.
   followTimer = setTimeout(async () => {
-    const [tab] = await browser.tabs.query({active: true, lastFocusedWindow: true});
-    if (token !== generation || !following || !connected || !tab || tab.incognito ||
-        tab.status !== "complete" || !/^https?:\/\//.test(tab.url)) return;
-    if (watched!==tab.id) trackTab(tab.id);
-    await analyze(tab, true);
+    followTimer=null;
+    followBusy=true;
+    const token=generation;
+    try {
+      const [tab] = await browser.tabs.query({active:true,lastFocusedWindow:true}).catch(()=>[]);
+      if (token!==generation || !following || !connected || !tab || tab.incognito ||
+          tab.status!=="complete" || !/^https?:\/\//.test(tab.url)) return;
+      if (watched!==tab.id) trackTab(tab.id);
+      await analyze(tab,true);
+    } finally {
+      followBusy=false;
+      if (followAgain) {followAgain=false;schedule();}
+    }
   }, 700);
 }
 
@@ -196,9 +211,15 @@ browser.runtime.onMessage.addListener((msg, sender) => {
     return true;
   });
 });
-browser.permissions.onRemoved.addListener(change => {
-  if (playback && change.origins?.length) stopPlayback("denied");
-  if (following && change.origins?.length) browser.permissions.contains({origins}).then(ok=>{if (!ok && following) stopFollowing();});
+browser.permissions.onRemoved.addListener(async change => {
+  if (!change.origins?.length) return;
+  const p=playback;
+  const required=following ? origins : p?.state==="watching" && (p.required || p.origins);
+  if (!required?.length || await browser.permissions.contains({origins:required}).catch(()=>false)) return;
+  if (p ? p!==playback : !following) return;
+  const id=currentScan?.scanId;
+  forgetScan();
+  if (id && connected && port) port.postMessage({type:"expired",scanId:id});
 });
 function expireContext(id) {
   if (sourceTab!==id || !currentScan) return;

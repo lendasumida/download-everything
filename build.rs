@@ -22,9 +22,23 @@ fn main() {
         }
     }
     kinds.push_str("_ => None }}\n");
+    kinds.push_str("pub fn canonical_ext(ext:&str) -> &str {match ext {\n");
+    for (alias, ext) in table["aliases"].as_object().unwrap() {
+        kinds.push_str(&format!("{alias:?} => {:?},\n", ext.as_str().unwrap()));
+    }
+    kinds.push_str("_ => ext }}\n");
     kinds.push_str("pub fn mime_ext(mime:&str) -> Option<&'static str> {match mime {\n");
     for (mime, ext) in table["mime"].as_object().unwrap() {
         kinds.push_str(&format!("{mime:?} => Some({:?}),\n", ext.as_str().unwrap()));
+    }
+    // Mirror the extension's direct subtype fallback without runtime parsing.
+    for kind in ["image", "video", "audio", "font"] {
+        for ext in table["formats"][kind].as_str().unwrap().split_whitespace() {
+            let mime = format!("{kind}/{ext}");
+            if table["mime"].get(&mime).is_none() {
+                kinds.push_str(&format!("{mime:?} => Some({ext:?}),\n"));
+            }
+        }
     }
     kinds.push_str("_ => None }}\n");
     fs::write(out.join("file_types.rs"), kinds).unwrap();

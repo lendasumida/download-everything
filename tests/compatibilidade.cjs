@@ -60,10 +60,11 @@ function entry(url,type="image/jpeg"){
     responseHeaders:[{name:"Content-Type",value:type}]};
 }
 async function releaseAfterUse() {
-  for (const reason of ["forget","off","disconnect","revoke"]) {
+  for (const reason of ["forget","off","disconnect","revoke","playback-revoke"]) {
     const api=extension();
     let message,disconnected;
-    const port={postMessage(){},disconnect(){},
+    const sent=[];
+    const port={postMessage:m=>sent.push(m),disconnect(){},
       onMessage:{addListener:f=>{message=f;}},onDisconnect:{addListener:f=>{disconnected=f;}}};
     api.browser.runtime.connectNative=()=>port;
     api.browser.tabs.sendMessage=async()=>{};
@@ -74,9 +75,12 @@ async function releaseAfterUse() {
     api.observe(entry("https://cdn.test/f.pdf","application/pdf"));
     assert(api.responses.size>0);
     if (reason==="disconnect") disconnected();
-    else if (reason==="revoke") {
+    else if (reason.endsWith("revoke")) {
+      if (reason==="playback-revoke")
+        runInNewContext('following=false; playback={scanId:"test",state:"watching",tab:1,granted:[],origins:["https://cdn.test/*"]}',api);
       api.revoke({origins:["https://*/*"]});
-      await Promise.resolve();await Promise.resolve();
+      await new Promise(resolve=>setImmediate(resolve));
+      assert(sent.some(m=>m.type==="expired" && m.scanId==="test"),"expira a galeria no app após "+reason);
     } else {
       if (reason==="forget") {
         await message({cmd:reason,scanId:"old"});
@@ -86,8 +90,34 @@ async function releaseAfterUse() {
     }
     assert.equal(api.responses.size,0,"sem metadados após "+reason);
     assert(runInNewContext('!following && !playback && !documents.size && watched===-1',api),reason);
-    if (reason!=="revoke") assert(runInNewContext('currentScan===null && sourceTab===undefined',api),reason);
+    assert(runInNewContext('currentScan===null && sourceTab===undefined',api),reason);
   }
+}
+async function busyPage() {
+  const api=extension(), scheduled=new Map(), seen=[];
+  let now=0,serial=0,finish;
+  api.setTimeout=(cb,ms)=>{scheduled.set(++serial,{at:now+ms,cb});return serial;};
+  api.clearTimeout=key=>scheduled.delete(key);
+  api.browser.tabs.query=async()=>[{id:1,url:page,active:true,status:"complete"}];
+  api.browser.tabs.sendMessage=async()=>{};
+  api.analyze=()=>{seen.push(now);return new Promise(resolve=>{finish=resolve;});};
+  async function tick() {
+    api.changed(1);
+    for(const [key,{at,cb}] of scheduled) if(at<=now) {scheduled.delete(key);cb();}
+    await new Promise(resolve=>setImmediate(resolve));
+    now+=100;
+  }
+  while(now<4000) await tick();
+  assert.equal(seen.length,1,"uma leitura pendente durante alterações contínuas");
+  assert(seen[0]<2000,"o primeiro vídeo não espera as alterações pararem");
+  finish();
+  await new Promise(resolve=>setImmediate(resolve));
+  while(now<5500) await tick();
+  assert.equal(seen.length,2,"agrega alterações em uma leitura posterior");
+  api.stopFollowing();
+  finish();
+  while(now<7300) await tick();
+  assert.equal(seen.length,2,"encerrar descarta atualizações pendentes");
 }
 function earlyResponses() {
   const api=extension(), url="https://cdn.test/early",origin="https://aula.test/frame";
@@ -129,13 +159,14 @@ function mainVideoAfterEmbeds(reverse){
   nodes.push(video());
   const inventory=collect(page,reverse?nodes.reverse():nodes);
   assert.equal(inventory.streams.length,20);
-  assert(inventory.streams.includes(mainUrl),"vídeo principal depois de 20 quadros");
+  assert.equal(inventory.streams[0],mainUrl,"resolver o vídeo principal antes dos 20 quadros");
   assert(inventory.limited && inventory.limits.sources>0);
   assert(inventory.players.length<=32 && inventory.players.some(p=>p.playing));
   const api=extension();
   const merged=api.collect([{frameId:0,result:collect(page,nodes.filter(n=>n.localName==="iframe"))},
     {frameId:9191123101,result:collect("https://cdn.test/player",[video()])}]);
   assert(merged.streams.includes(mainUrl) && merged.players.some(p=>p.playing));
+  assert.equal(merged.streams[0],mainUrl,"prioridade mantida entre quadros");
 }
 function lateDocumentAtItemLimit(reverse){
   const nodes=Array.from({length:4100},(_,i)=>node("img",{src:"/image/"+i+".jpg"}));
@@ -149,6 +180,15 @@ function lateDocumentAtItemLimit(reverse){
     {frameId:2,result:collect("https://cdn.test/player",[node("a",{href:"/outra.pdf"})])}]);
   assert.equal(merged.items.length,4000);
   assert.equal(merged.items.filter(i=>i.kind==="document").length,2);
+}
+function frameReplaced() {
+  const api=extension();
+  const rows=key=>api.collect([{frameId:0,result:collect(page,[])},
+    {frameId:9,result:{...collect("https://cdn.test/player",[node("video",{src:"https://cdn.test/asset.mp4"})]),documentKey:key}}]);
+  const first=rows("same"), second=rows("same"), next=rows("new");
+  assert.equal(first.players[0].id,second.players[0].id);
+  assert.equal(first.items.find(f=>f.kind==="video").playerId,first.players[0].id);
+  assert.notEqual(first.players[0].id,next.players[0].id,"um quadro recarregado recebe outro identificador");
 }
 async function pendingMaterialsDuringRevision(){
   const api=extension();
@@ -181,6 +221,19 @@ function manifestOverridesDomHint(){
     api.observe(entry(path,"video/mp4"));
     assert([...api.responses.values()][0].stream);
   }
+}
+function matchingFormats(){
+  const {classifyResponse}=extension().__deFiles;
+  const file=(mime,name)=>classifyResponse({url:page,mime,disposition:"attachment; filename="+name});
+  assert.equal(file("application/pdf","a.docx"),null);
+  assert.equal(file("video/webm","a.mp4"),null);
+  assert.equal(file("application/zip","a.rar"),null);
+  assert.equal(file("image/jpeg","a.jpeg").ext,"jpeg");
+  assert.equal(file("video/mp4","a.m4v").ext,"m4v");
+  assert.equal(file("application/octet-stream","a.docx").kind,"document");
+  const url=page+"/foto.jpg";
+  const received=collect(page,[],[],[{url,kind:"image",ext:"webp",attachment:""}]);
+  assert.equal(received.items.find(item=>item.url===url)?.name,"foto.webp","a resposta pode negociar outro formato");
 }
 function extensionlessFiles(){
   const api=extension();
@@ -239,6 +292,9 @@ async function observeAnchors(){
 }
 async function main(){
   await observeAnchors();
+  await busyPage();
+  frameReplaced();
+  matchingFormats();
   earlyResponses();
   await releaseAfterUse();
   manifestOverridesDomHint();

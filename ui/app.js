@@ -449,7 +449,12 @@ function bucket(section) {
   if (section==="thumb" || section==="icon") return "image";
   return secondary.includes(section) ? "technical" : section;
 }
-function identity(file) { return file.button ? "material:"+file.name+"|"+file.sizeLabel : file.url + "|" + (file.format || ""); }
+function identity(file) {
+  // Two lesson buttons can share every visible field. A legacy button with
+  // no opaque ID is intentionally not matched across distinct snapshots.
+  if (file.button) return file.actionId ? "material:"+file.actionId : file;
+  return file.url + "|" + (file.format || "");
+}
 function pixels(f) {
   if (f.width || f.height) return (f.width || f.height*1.6)*(f.height || f.width*.75);
   return f.original ? Number.MAX_SAFE_INTEGER : 0;
@@ -462,7 +467,8 @@ function regroup() {
   const map = new Map();
   byIndex = new Map();
   results?.items.forEach((f,i) => {
-    const key = f.kind + ":" + (f.family || "single-"+i);
+    const player=f.kind==="video" && f.playerId;
+    const key = f.kind + ":" + (player ? "bound-"+player : (f.family || "single-"+i));
     if (!map.has(key)) map.set(key,{indexes:[],key});
     const group = map.get(key);
     group.indexes.push(i);
@@ -632,7 +638,7 @@ function setResults(msg) {
     msg.playback=results.playback;
   }
   lessonBusy(false);
-  const same=msg?.automatic && msg.url===results?.url;
+  const same=msg?.automatic && msg.continuing!==false && !results?.expired && msg.url===results?.url;
   if (!same || msg.selectionId!==results?.selectionId || !msg.sitePreview?.pages.length) $("siteSearch").close();
   $("siteNotice").hidden=true;
   const keepQueue=msg?.automatic && page==="downloads";
@@ -674,6 +680,12 @@ function setResults(msg) {
 }
 function addFormats(msg) {
   if (!results || results.expired || results.selectionId!==msg.selectionId) return;
+  if (msg.replaceWith) {
+    setResults({...results,automatic:true,continuing:true,selectionId:msg.replaceWith,previousSelection:null,
+      items:msg.items,players:msg.players,searching:msg.searching,protectedMedia:msg.protectedMedia,
+      canExpand:false,sitePreview:null,videoMessage:msg.message});
+    return;
+  }
   results.searching=msg.searching;
   if (msg.players) results.players=msg.players;
   results.videoMessage=msg.message;
@@ -784,7 +796,8 @@ function visibleVersions(g) {
 }
 function activeIndex(g) {
   const choices=visibleVersions(g);
-  return choices.includes(selectedSize.get(g.key)) ? selectedSize.get(g.key) : choices[0];
+  return choices.includes(selectedSize.get(g.key)) ? selectedSize.get(g.key) :
+    choices.find(index=>chosen.has(index)) ?? choices[0];
 }
 function lookup(index) {
   if ($("viewer").open) $("viewer").close();

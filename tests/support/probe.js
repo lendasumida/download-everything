@@ -237,6 +237,45 @@ async function runProbe(url,phase) {
         $("diagnosticTitle").textContent==="Diagnóstico do vídeo" && /Acesso parcial/.test($("diagnosticReport").textContent) &&
         !$("diagnosticReport").textContent.includes("https:"),1000);
       $("diagnostic").close();
+      const fixture=name=>new Promise(resolve=>{
+        const finish=({data})=>{
+          if(data.type!=="fixtureDone"||data.name!==name)return;
+          bridge.removeEventListener("message",finish);
+          resolve();
+        };
+        bridge.addEventListener("message",finish);
+        signal("fixture",name);
+      });
+      const failures=[];
+      function verify(ok,name){log((ok?"OK  ":"ERRO  ")+name);if(!ok) failures.push(name);}
+      await fixture("first");
+      click("[data-group=material] .select input");
+      await fixture("reorder");
+      verify(chosen.size===1 && chosen.has(1),"Botões homônimos seguem a ação original");
+      await fixture("new-button");
+      verify(!chosen.size,"Um botão substituído não herda a seleção");
+      await fixture("first");
+      click("[data-group=material] .select input");
+      await fixture("reload");
+      verify(!chosen.size,"Recarregar o mesmo endereço descarta a seleção");
+      for (const denied of ["signal","denied"]) {
+        await fixture("first");
+        await fixture("ready");
+        click("#all");
+        verify(chosen.size===4 && families.some(f=>f.indexes.length===2),"Uma seleção para MP4 e HLS do mesmo vídeo");
+        const old=results.selectionId;
+        await fixture(denied);
+        verify(old!==results.selectionId && !results.items.some(f=>f.playerId==="one") &&
+          results.items.some(f=>f.playerId==="two") && chosen.size===3 && !results.canExpand &&
+          document.querySelector(".playerRow"),"Retração de opções e preservação dos irmãos após "+denied);
+        await fixture("ready");
+        verify(results.items.length===3 && !results.items.some(f=>f.playerId==="one"),"Resposta atrasada ignorada após "+denied);
+        await fixture("reorder");
+        verify(results.items.length===3,"Um novo inventário do mesmo documento mantém a restrição");
+      }
+      await fixture("disconnect");
+      verify(results.expired && $("save").disabled,"Desconectar invalida também os formatos locais do Firefox");
+      if(failures.length)throw new Error(failures.join(", "));
       log("NOTICES_OK");
     } else if (phase==="site_search"){
       const before=jobs.length, extra=()=>results.items.filter(f=>f.expanded);
@@ -408,6 +447,21 @@ async function runProbe(url,phase) {
       await check("Segundo link substitui o primeiro",()=>row("unico.zip") && !busy,10000);
       await delay(3300);
       await check("Leitura cancelada não retorna nem baixa nada",()=>!row("depois.pdf")&&!row("antes.pdf")&&jobs.length===first,500);
+      input(url+"/anexo-real");
+      await check("Anexo PDF direto confirmado pelo tipo e pelo nome",()=>!busy && row("Guia-real.pdf")?.kind==="document",6500);
+      input(url+"/anexo-falso");
+      await check("Resposta direta do site",()=>!busy && (results.url.endsWith("/anexo-falso") || !$("toast").hidden),8500);
+      const refused=!row("Guia.pdf") && !$("toast").hidden && $("toast").classList.contains("error");
+      log((refused?"OK  ":"ERRO  ")+"HTML como anexo não pode ser listado como PDF");
+      input(url+"/link-falso");
+      await check("Link do documento antes da resposta",()=>!busy && row("falso.pdf"),6500);
+      const oldJobs=new Set(jobs.map(j=>j.id));
+      const current=()=>jobs.find(j=>!oldJobs.has(j.id) && /^(Guia|falso)/i.test(j.name));
+      send("download",{selectionId:results.selectionId,revision:results.revision,indexes:[results.items.indexOf(row("falso.pdf"))]});
+      await check("Resposta de transferência concluída",()=>["done","error"].includes(current()?.state),7000);
+      if(current().state!=="error" || !/página/i.test(current().error)) throw new Error("HTML salvo como PDF na transferência");
+      if(!refused) throw new Error("HTML listado como PDF no link direto");
+      log("OK  Arquivo HTML recusado antes de criar o PDF");
       log("MANUAL_LATE_OK");
     } else if(phase==="playback"){
       bridge.addEventListener("message",({data})=>{if(data.type==="error") log("ERRO "+data.message);});

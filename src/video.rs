@@ -3,7 +3,7 @@ use crate::media::{Media, Scan, safe_name, web_url};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     env, fs, io,
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     path::{Path, PathBuf},
@@ -29,6 +29,7 @@ pub struct Source {
     url: String,
     provider: &'static str,
     player_id: String,
+    full: bool,
 }
 
 fn canonical(input: &str, stream: bool) -> Option<Source> {
@@ -57,6 +58,7 @@ fn canonical(input: &str, stream: bool) -> Option<Source> {
         }
         return Some(Source {
             player_id: String::new(),
+            full: false,
             url: format!("https://www.youtube.com/watch?v={id}"),
             provider: "YouTube",
         });
@@ -70,6 +72,7 @@ fn canonical(input: &str, stream: bool) -> Option<Source> {
     {
         return Some(Source {
             player_id: String::new(),
+            full: false,
             url: u.into(),
             provider: "Vimeo",
         });
@@ -155,6 +158,7 @@ fn canonical(input: &str, stream: bool) -> Option<Source> {
         u.set_fragment(None);
         return Some(Source {
             player_id: String::new(),
+            full: false,
             url: u.into(),
             provider,
         });
@@ -172,6 +176,7 @@ fn canonical(input: &str, stream: bool) -> Option<Source> {
     u.set_fragment(None);
     Some(Source {
         player_id: String::new(),
+        full: false,
         url: u.into(),
         provider,
     })
@@ -187,12 +192,9 @@ pub fn standalone(url: &str) -> bool {
     canonical(url, false).is_some()
 }
 pub fn sources(scan: &Scan) -> Vec<Source> {
-    // A legacy client reports only a page-wide signal. With current clients
-    // accept only unambiguous, independently attributed siblings.
-    if scan.protected_media && !scan.players.iter().any(|p| p.protection == "indicated") {
+    if scan.expired || scan.login {
         return vec![];
     }
-    let restricted = scan.protected_media || scan.players.iter().any(|p| p.unavailable());
     let mut known = HashSet::new();
     let mut sources = Vec::new();
     for (raw, stream) in std::iter::once((&scan.url, false))
@@ -202,20 +204,27 @@ pub fn sources(scan: &Scan) -> Vec<Source> {
         let Some(mut source) = canonical(raw, stream) else {
             continue;
         };
-        let mut players = scan.players.iter().filter(|p| p.sources.contains(raw));
-        if let Some(p) = players.next() {
-            if p.unavailable() || players.any(|other| other.unavailable() || other.id != p.id) {
-                continue;
-            }
-            source.player_id = p.id.clone();
-        } else if restricted {
+        let Ok(owner) = scan.owner(raw) else {
             continue;
+        };
+        if let Some(p) = owner {
+            source.player_id = p.id.clone();
+            source.full = p.access == "full";
         }
-        if known.insert(source.url.clone()) {
-            sources.push(source);
-        }
+        let priority = match owner {
+            Some(p) if p.playing => 0,
+            Some(p) if p.access == "full" => 1,
+            _ => 2,
+        };
+        sources.push((priority, source));
     }
+    // Resolve equivalent watch and embed links once, using the best owner.
+    sources.sort_by_key(|(priority, _)| *priority);
     sources
+        .into_iter()
+        .map(|(_, source)| source)
+        .filter(|s| known.insert(s.url.clone()))
+        .collect()
 }
 
 pub fn notice(scan: &Scan) -> &'static str {
@@ -355,6 +364,7 @@ pub(crate) async fn discover(page: &str) -> Vec<Media> {
     }
     let source = Source {
         player_id: String::new(),
+        full: false,
         url: page.into(),
         provider: "Player da página",
     };
@@ -542,6 +552,9 @@ pub enum ResolveOutcome {
     Unknown,
 }
 impl ResolveOutcome {
+    pub fn restricts(self) -> bool {
+        matches!(self, Self::ProtectedSignal | Self::AccessDenied)
+    }
     pub fn code(self) -> &'static str {
         match self {
             Self::Ready => "ready",
@@ -579,6 +592,37 @@ pub struct Resolved {
     pub pending: bool,
 }
 
+impl Resolved {
+    pub fn apply(self, scan: &mut Scan) {
+        let restricted = self.outcome.restricts();
+        if self.player_id.is_empty() {
+            if restricted {
+                if scan.unbound_restriction != "protectedSignal" {
+                    scan.unbound_restriction = self.outcome.code().into();
+                }
+            } else if scan.restricted() {
+                return;
+            }
+        } else {
+            let Some(index) = scan.players.iter().position(|p| p.id == self.player_id) else {
+                return;
+            };
+            if !restricted && !scan.player_allowed(&scan.players[index]) {
+                return;
+            }
+            let player = &mut scan.players[index];
+            if !player.protected() && (restricted || player.outcome != "ready") {
+                player.outcome = self.outcome.code().into();
+            }
+        }
+        if restricted {
+            scan.apply_restrictions();
+        } else {
+            scan.items.extend(self.items);
+        }
+    }
+}
+
 fn classify(meta: &Value, source: &Source, index: usize) -> (ResolveOutcome, Vec<Media>) {
     use ResolveOutcome::*;
     let rows = meta["formats"].as_array();
@@ -608,38 +652,70 @@ fn classify(meta: &Value, source: &Source, index: usize) -> (ResolveOutcome, Vec
     (state, vec![])
 }
 
-pub async fn resolve(sources: Vec<Source>, mut emit: impl FnMut(Resolved)) {
-    let mut tasks = tokio::task::JoinSet::new();
-    let mut iter = sources.into_iter().enumerate();
+pub async fn resolve(sources: Vec<Source>, emit: impl FnMut(Resolved)) {
     let available = command().is_ok();
+    resolve_with(sources, emit, move |idx, s| async move {
+        if !available {
+            return (ResolveOutcome::ToolUnavailable, vec![]);
+        }
+        match timeout(Duration::from_secs(38), probe(&s)).await {
+            Ok(Ok(data)) => classify(&data, &s, idx),
+            Ok(Err(_)) => (ResolveOutcome::Unknown, vec![]),
+            Err(_) => (ResolveOutcome::TimedOut, vec![]),
+        }
+    })
+    .await
+}
+
+async fn resolve_with<F>(
+    sources: Vec<Source>,
+    mut emit: impl FnMut(Resolved),
+    run: impl Fn(usize, Source) -> F,
+) where
+    F: Future<Output = (ResolveOutcome, Vec<Media>)> + Send + 'static,
+{
+    let mut tasks = tokio::task::JoinSet::new();
+    let mut active = HashMap::new();
+    let mut queue: VecDeque<_> = sources.into_iter().enumerate().collect();
     loop {
         while tasks.len() < 2 {
-            let Some((idx, s)) = iter.next() else {
+            let Some((idx, s)) = queue.pop_front() else {
                 break;
             };
-            tasks.spawn(async move {
-                let (outcome, items) = if !available {
-                    (ResolveOutcome::ToolUnavailable, vec![])
-                } else {
-                    match timeout(Duration::from_secs(38), probe(&s)).await {
-                        Ok(Ok(data)) => classify(&data, &s, idx),
-                        Ok(Err(_)) => (ResolveOutcome::Unknown, vec![]),
-                        Err(_) => (ResolveOutcome::TimedOut, vec![]),
-                    }
-                };
-                (s.player_id, outcome, items)
-            });
+            let (owner, full) = (s.player_id.clone(), s.full);
+            let handle = tasks.spawn(run(idx, s));
+            active.insert(handle.id(), (owner, full, handle));
         }
-        let Some(next) = tasks.join_next().await else {
+        let Some(next) = tasks.join_next_with_id().await else {
             break;
         };
-        let (player_id, outcome, items) =
-            next.unwrap_or_else(|_| (String::new(), ResolveOutcome::Unknown, vec![]));
+        let (id, (outcome, items)) = match next {
+            Ok(row) => row,
+            Err(err) => (err.id(), (ResolveOutcome::Unknown, vec![])),
+        };
+        // A canceled task may already have placed a result in the JoinSet.
+        let Some((player_id, _, _)) = active.remove(&id) else {
+            continue;
+        };
+        if outcome.restricts() {
+            let keep = |full: bool, owner: &str| {
+                full && owner != player_id
+                    && !(outcome == ResolveOutcome::ProtectedSignal && player_id.is_empty())
+            };
+            queue.retain(|(_, s)| keep(s.full, &s.player_id));
+            active.retain(|_, (owner, full, task)| {
+                if keep(*full, owner) {
+                    return true;
+                }
+                task.abort();
+                false
+            });
+        }
         emit(Resolved {
             items,
             player_id,
             outcome,
-            pending: !tasks.is_empty() || iter.len() > 0,
+            pending: !active.is_empty() || !queue.is_empty(),
         });
     }
 }
@@ -713,6 +789,133 @@ mod tests {
         })).unwrap();
         scan.clean().unwrap();
         scan
+    }
+    #[tokio::test]
+    async fn late_restriction_stops_queued_and_inflight_siblings_of_the_same_player() {
+        let mut scan = mixed_page();
+        scan.players[0].protection = "none".into();
+        scan.protected_media = false;
+        let mut urls: Vec<_> = (1..=3)
+            .map(|i| format!("https://cdn.test/private-{i}.m3u8"))
+            .collect();
+        scan.players[0].sources = urls.clone();
+        urls.push("https://cdn.test/unbound.m3u8".into());
+        urls.extend(scan.players[1].sources.clone());
+        scan.streams = urls;
+        let order = std::cell::RefCell::new(Vec::new());
+        let mut events = Vec::new();
+        resolve_with(
+            sources(&scan),
+            |r| events.push((r.player_id, r.pending)),
+            |index, source| {
+                order.borrow_mut().push(source.player_id);
+                async move {
+                    if index == 1 {
+                        tokio::time::sleep(Duration::from_millis(30)).await;
+                    }
+                    (
+                        if index == 0 {
+                            ResolveOutcome::ProtectedSignal
+                        } else {
+                            ResolveOutcome::Ready
+                        },
+                        vec![],
+                    )
+                }
+            },
+        )
+        .await;
+        assert_eq!(
+            order.into_inner(),
+            ["private", "private", "public"],
+            "no competing requests for the restricted player"
+        );
+        assert_eq!(
+            events,
+            [("private".to_string(), true), ("public".to_string(), false)]
+        );
+    }
+    #[test]
+    fn unbound_denial_blocks_expansion_and_late_formats() {
+        let mut scan: Scan = serde_json::from_value(json!({"url":"https://media.test/a",
+        "streams":["https://cdn.test/main.m3u8"],"items":[
+            {"url":"https://cdn.test/clip.mp4","kind":"video","name":"clip.mp4"},
+            {"url":"https://cdn.test/doc.pdf","kind":"document","name":"doc.pdf"}
+        ]}))
+        .unwrap();
+        scan.clean().unwrap();
+        assert!(crate::discovery::can_expand(&scan));
+        let result = |outcome, items| Resolved {
+            player_id: String::new(),
+            outcome,
+            items,
+            pending: false,
+        };
+        result(ResolveOutcome::AccessDenied, vec![]).apply(&mut scan);
+        result(
+            ResolveOutcome::Ready,
+            vec![Media {
+                kind: "video".into(),
+                format: "720p".into(),
+                ..Default::default()
+            }],
+        )
+        .apply(&mut scan);
+        assert!(!crate::discovery::can_expand(&scan));
+        assert!(!scan.protected_media);
+        assert!(sources(&scan).is_empty());
+        assert_eq!(scan.items.len(), 1);
+        assert_eq!(scan.items[0].index, 1);
+    }
+    #[test]
+    fn redirected_partial_is_not_independent() {
+        let mut scan = mixed_page();
+        let partial = "https://player.vimeo.com/video/401";
+        scan.players[0]
+            .sources
+            .push(format!("{partial}?redirected=1"));
+        scan.players.push(
+            serde_json::from_value(
+                json!({"id":"hint","access":"partial","protection":"none","sources":[partial]}),
+            )
+            .unwrap(),
+        );
+        scan.streams.push(partial.into());
+        assert_eq!(
+            sources(&scan)
+                .iter()
+                .map(|s| s.player_id.as_str())
+                .collect::<Vec<_>>(),
+            ["public"]
+        );
+    }
+    #[test]
+    fn canonical_alias_preserves_the_playing_owner() {
+        let mut scan: Scan = serde_json::from_value(json!({
+            "url":"https://www.youtube.com/watch?v=aqz-KE-bpKQ",
+            "streams":["https://youtube.com/embed/aqz-KE-bpKQ"],
+            "players":[{"id":"primary","playing":true,"access":"full","protection":"none",
+                "sources":["https://youtube.com/embed/aqz-KE-bpKQ"]}]
+        }))
+        .unwrap();
+        scan.clean().unwrap();
+        let targets = sources(&scan);
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0].player_id, "primary");
+    }
+    #[test]
+    fn playing_manifest_precedes_passive_candidates() {
+        let mut scan = mixed_page();
+        scan.players[0].protection = "none".into();
+        scan.protected_media = false;
+        scan.players[1].playing = true;
+        scan.streams = vec![
+            "https://cdn.test/private.m3u8".into(),
+            "https://cdn.test/public.m3u8".into(),
+        ];
+        let targets = sources(&scan);
+        assert_eq!(targets[0].player_id, "public");
+        assert_eq!(targets[1].player_id, "private");
     }
     #[test]
     fn independent_sources_survive_protected_sibling() {

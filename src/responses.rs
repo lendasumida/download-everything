@@ -1,6 +1,6 @@
 //! Sanitized WebView2 metadata, scoped to a single invisible reader.
 //! No cookies, request bodies, header collections or response bodies.
-use crate::media::{self, Media, Scan, extension, file_kind, mime_ext, safe_name, web_url};
+use crate::media::{self, Media, Scan, extension, file_kind, mime_ext, web_url};
 use percent_encoding::percent_decode_str;
 use std::collections::{HashMap, HashSet};
 
@@ -16,13 +16,16 @@ enum Hint {
         attachment: bool,
     },
 }
-fn filename(disposition: &str) -> Option<String> {
+pub(crate) fn filename(disposition: &str) -> Option<String> {
     let mut simple = None;
     for part in disposition.split(';').skip(1) {
         let Some((key, value)) = part.split_once('=') else {
             continue;
         };
         let value = value.trim().trim_matches('"');
+        if value.is_empty() {
+            continue;
+        }
         if key.trim().eq_ignore_ascii_case("filename*") {
             if let Some(v) = value.splitn(3, '\'').nth(2)
                 && let Ok(name) = percent_decode_str(v).decode_utf8()
@@ -34,6 +37,34 @@ fn filename(disposition: &str) -> Option<String> {
         }
     }
     simple
+}
+/// A top-level attachment skips DOM inspection. The download callback
+/// supplies the response type even when WebResourceResponseReceived did not.
+pub fn direct(uri: &str, mime: &str, disposition: &str) -> anyhow::Result<Scan> {
+    let parsed = web_url(uri).ok_or_else(|| anyhow::anyhow!("Link de arquivo inválido."))?;
+    anyhow::ensure!(
+        mime.len() <= 512 && disposition.len() <= 4096,
+        "Cabeçalhos de arquivo inválidos."
+    );
+    let suggested = if disposition.is_empty() {
+        "attachment"
+    } else {
+        disposition
+    };
+    match classify(&parsed, mime, suggested) {
+        Some(Hint::File { name, .. }) => Scan::direct(uri, &name),
+        Some(Hint::Manifest) => Ok(Scan {
+            url: uri.into(),
+            streams: vec![uri.into()],
+            ..Default::default()
+        }),
+        Some(Hint::Html) => {
+            anyhow::bail!("O site enviou uma página em vez do arquivo. Confira o link no Firefox.")
+        }
+        _ => anyhow::bail!(
+            "O tipo de arquivo não corresponde à resposta do site. Confira o link no Firefox."
+        ),
+    }
 }
 fn classify(url: &url::Url, mime: &str, disposition: &str) -> Option<Hint> {
     let mime = mime.split(';').next()?.trim().to_ascii_lowercase();
@@ -59,7 +90,10 @@ fn classify(url: &url::Url, mime: &str, disposition: &str) -> Option<Hint> {
     let attachment =
         suggested.is_some() || disposition.to_ascii_lowercase().starts_with("attachment");
     let given = suggested.as_deref().map(extension).unwrap_or_default();
-    if !given.is_empty() && !by_mime.is_empty() && file_kind(&given) != file_kind(by_mime) {
+    if !given.is_empty()
+        && !by_mime.is_empty()
+        && media::canonical_ext(&given) != media::canonical_ext(by_mime)
+    {
         return Some(Hint::Ignore);
     }
     let ext = if !given.is_empty() {
@@ -81,14 +115,11 @@ fn classify(url: &url::Url, mime: &str, disposition: &str) -> Option<Hint> {
     if name.is_empty() {
         name = "arquivo".to_string();
     }
-    if !ext.is_empty() && extension(&name) != ext {
-        name.push('.');
-        name.push_str(&ext);
-    }
+    let name = media::response_name(name, &ext);
     Some(Hint::File {
         kind,
         ext,
-        name: safe_name(&name),
+        name,
         attachment,
     })
 }
@@ -198,26 +229,18 @@ impl Responses {
             .collect();
         let mut added = Vec::new();
         let mut updates = Vec::new();
-        let mut known: HashSet<_> = scan.streams.iter().cloned().collect();
+        let mut known: HashSet<_> = scan.streams.iter().map(String::as_str).collect();
+        let mut manifests = Vec::new();
         let bound = |url: &str| {
-            scan.players
-                .iter()
-                .any(|p| p.sources.iter().any(|s| s == url))
+            scan.owner(url)
+                .is_ok_and(|p| p.is_some() || scan.players.is_empty())
         };
         for (url, hint) in &self.entries {
             match hint {
                 Hint::Ignore | Hint::Html => (),
                 Hint::Manifest => {
-                    if (!scan.players.is_empty() && !bound(url))
-                        || scan.protected_media
-                        || !known.insert(url.clone())
-                    {
-                        continue;
-                    }
-                    if scan.streams.len() < 20 {
-                        scan.streams.push(url.clone());
-                    } else {
-                        scan.limits.sources += 1;
+                    if bound(url) && known.insert(url.as_str()) {
+                        manifests.push(url);
                     }
                 }
                 Hint::File {
@@ -231,6 +254,8 @@ impl Responses {
                         if row.kind != "page"
                             && (*attachment
                                 || row.ext.is_empty()
+                                || !ext.is_empty()
+                                    && media::canonical_ext(ext) != media::canonical_ext(&row.ext)
                                 || row.kind != *kind && *kind != "other")
                         {
                             updates.push((index, *kind, ext, name));
@@ -245,9 +270,16 @@ impl Responses {
                     {
                         continue;
                     }
+                    let owner = if *kind == "video" {
+                        scan.owner(url).ok().flatten()
+                    } else {
+                        None
+                    };
                     added.push(Media {
                         url: url.clone(),
                         kind: (*kind).into(),
+                        player_id: owner.map(|p| p.id.clone()).unwrap_or_default(),
+                        frame_id: owner.map(|p| p.frame_id).unwrap_or_default(),
                         name: name.clone(),
                         ext: ext.clone(),
                         source: "Rede".into(),
@@ -257,6 +289,38 @@ impl Responses {
             }
         }
         drop(indexes);
+        if !manifests.is_empty() {
+            // One stable ranking for DOM and network candidates. Use references
+            // until the cut so hundreds of long URLs need not be cloned.
+            let mut candidates: Vec<_> = scan
+                .streams
+                .iter()
+                .chain(manifests)
+                .filter_map(|url| {
+                    let owner = scan.owner(url).ok()?;
+                    let rank = match owner {
+                        Some(p) if p.playing => 0,
+                        Some(p) if p.access == "full" => 1,
+                        _ if matches!(
+                            self.positions.get(url).map(|i| &self.entries[*i].1),
+                            Some(Hint::Manifest)
+                        ) =>
+                        {
+                            2
+                        }
+                        _ => 3,
+                    };
+                    Some((rank, url))
+                })
+                .collect();
+            candidates.sort_by_key(|(rank, _)| *rank);
+            scan.limits.sources += candidates.len().saturating_sub(20) as u32;
+            scan.streams = candidates
+                .into_iter()
+                .take(20)
+                .map(|(_, s)| s.clone())
+                .collect();
+        }
         for (i, kind, ext, name) in updates {
             let f = &mut scan.items[i];
             f.kind = kind.into();
@@ -291,6 +355,82 @@ impl Responses {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+    #[test]
+    fn network_video_keeps_the_bound_player() {
+        let mut net = Responses::default();
+        let url = "https://cdn.test/play?asset=abc";
+        let mut scan: Scan = serde_json::from_value(json!({"url":"https://films.test/",
+            "players":[{"id":"p1","access":"full","protection":"none","sources":[url]}]}))
+        .unwrap();
+        net.observe(url, "video/mp4", "");
+        net.reconcile(&mut scan);
+        scan.clean().unwrap();
+        assert_eq!(scan.items[0].player_id, "p1");
+    }
+    #[test]
+    fn suggested_extension_must_match_format() {
+        let url = web_url("https://doc.test/file").unwrap();
+        for (mime, name) in [
+            ("application/pdf", "x.docx"),
+            ("video/webm", "a.mp4"),
+            ("application/zip", "a.rar"),
+        ] {
+            assert_eq!(
+                classify(&url, mime, &format!("attachment; filename={name}")),
+                Some(Hint::Ignore)
+            );
+        }
+        for (mime, name) in [
+            ("image/jpeg", "a.jpeg"),
+            ("video/mp4", "a.m4v"),
+            ("application/octet-stream", "a.docx"),
+        ] {
+            assert!(matches!(
+                classify(&url, mime, &format!("attachment; filename={name}")),
+                Some(Hint::File { .. })
+            ));
+        }
+    }
+    fn player_manifest(protected: bool, embeds: usize) -> Scan {
+        let url = "https://cdn.test/play?id=1";
+        let mut scan:Scan=serde_json::from_value(json!({
+            "url":"https://films.test/",
+            "items":[{"kind":"video","name":"play.mp4","url":url,"playerId":"active"}],
+            "players":[{"id":"active","access":"full","protection":"none","playing":true,"sources":[url]}]
+        })).unwrap();
+        for i in 0..embeds {
+            scan.streams
+                .push(format!("https://player.vimeo.com/video/{}", 2000 + i));
+        }
+        if protected {
+            scan.protected_media = true;
+            scan.players.push(serde_json::from_value(json!({"id":"blocked","access":"full","protection":"indicated","sources":["https://cdn.test/other"]})).unwrap());
+        }
+        let mut net = Responses::default();
+        for address in [url, "https://cdn.test/other", "https://cdn.test/unbound"] {
+            net.observe(address, "application/vnd.apple.mpegurl", "");
+        }
+        net.reconcile(&mut scan);
+        scan.clean().unwrap();
+        scan
+    }
+    #[test]
+    fn main_manifest_has_priority_over_embeds() {
+        let scan = player_manifest(false, 20);
+        assert!(scan.items.is_empty());
+        assert_eq!(scan.streams.len(), 20);
+        assert_eq!(scan.limits.sources, 1);
+        assert_eq!(scan.streams[0], "https://cdn.test/play?id=1");
+        assert_eq!(crate::video::sources(&scan).len(), scan.streams.len());
+    }
+    #[test]
+    fn main_manifest_survives_unrelated_protection() {
+        let scan = player_manifest(true, 0);
+        assert_eq!(scan.streams, ["https://cdn.test/play?id=1"]);
+        assert_eq!(scan.streams[0], "https://cdn.test/play?id=1");
+        assert_eq!(crate::video::sources(&scan).len(), scan.streams.len());
+    }
     #[test]
     fn keep_player_html_as_a_source_but_never_as_a_direct_file() {
         let mut net = Responses::default();

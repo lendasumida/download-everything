@@ -31,6 +31,11 @@
       for (let level=0;level<rank;level++) if (this.lanes[level].size) return true;
       return false;
     }
+    // Only order resolution candidates. Firefox downloads refer to the
+    // original item positions and must never be sorted in place.
+    prioritizedKeys() {
+      return [...this.keys()].sort((a,b)=>this.sizes.get(b).rank-this.sizes.get(a).rank);
+    }
     put(key,value,rank,cost=1) {
       const old=this.sizes.get(key);
       if (old) {
