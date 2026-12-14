@@ -135,6 +135,10 @@ pub struct Media {
     pub kind: String,
     pub ext: String,
     pub source: String,
+    #[serde(rename = "playerId", skip_serializing_if = "String::is_empty")]
+    pub player_id: String,
+    #[serde(rename = "frameId", skip_serializing)]
+    pub frame_id: u32,
     pub material: bool,
     pub button: bool,
     #[serde(rename = "sizeLabel")]
@@ -193,6 +197,20 @@ pub struct LessonPanel {
 
 #[derive(Default, Deserialize, Serialize, Debug)]
 #[serde(default, rename_all = "camelCase")]
+pub struct PlayerObservation {
+    pub id: String,
+    pub frame_id: u32,
+    pub access: String,
+    pub title: String,
+    pub playing: bool,
+    pub temporary: bool,
+    pub protection: String,
+    #[serde(skip_serializing)]
+    pub sources: Vec<String>,
+}
+
+#[derive(Default, Deserialize, Serialize, Debug)]
+#[serde(default, rename_all = "camelCase")]
 pub struct Scan {
     pub url: String,
     pub title: String,
@@ -201,6 +219,7 @@ pub struct Scan {
     pub limited: bool,
     pub blocked: u32,
     pub streams: Vec<String>,
+    pub players: Vec<PlayerObservation>,
     pub protected_media: bool,
     pub hotmart: bool,
     pub lesson_panel: Option<LessonPanel>,
@@ -320,13 +339,43 @@ impl Scan {
                 .collect();
             panel.expected = panel.expected.min(999);
         }
-        self.limited |= self.items.len() > 4000 || self.streams.len() > 20;
+        self.limited |=
+            self.items.len() > 4000 || self.streams.len() > 20 || self.players.len() > 32;
+        self.players.truncate(32);
+        let mut ids = HashSet::new();
+        self.players.retain_mut(|p| {
+            if p.id.is_empty()
+                || p.id.len() > 64
+                || !p.id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                || !ids.insert(p.id.clone())
+            {
+                return false;
+            }
+            if !matches!(p.access.as_str(), "full" | "partial") {
+                p.access = "unknown".into();
+            }
+            if !matches!(p.protection.as_str(), "indicated" | "none") {
+                p.protection = "uncertain".into();
+            }
+            p.title = p
+                .title
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(130)
+                .collect();
+            p.sources.truncate(17);
+            p.sources.retain(|s| web_url(s).is_some());
+            true
+        });
         self.items.truncate(4000);
         self.streams.truncate(20);
         self.streams.retain(|url| web_url(url).is_some());
         let mut seen = HashSet::new();
         let mut index = 0;
         self.items.retain_mut(|item| {
+            if !ids.contains(&item.player_id) {
+                item.player_id.clear();
+            }
             item.index = index;
             index += 1;
             item.material &= self.scan_id.is_some()

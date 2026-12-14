@@ -37,6 +37,23 @@
   const materials = typeof browser!=="undefined" && browser.runtime?.id ? globalThis.__deMaterials : null;
   materials?.begin();
   const list = new Map(), streams = new Set(), blocked = new Set(), seen = new Set();
+  // A player is an observation, never a synthetic download. Keep its sources
+  // only to associate files and formats inside this scan.
+  const players=[], playerFor=new WeakMap();
+  function observePlayer(el,base,frame,values) {
+    const playing=!frame && el.paused===false && !el.ended && el.readyState>=2;
+    const temporary=!frame && (!!el.srcObject || values.some(v=>/^(blob:|mediasource:)/i.test(v)));
+    const protectedPlayer=!frame && !!el.mediaKeys;
+    if (!frame && !protectedPlayer && !temporary && !playing && !values.some(Boolean) &&
+        !el.querySelector("source[src]") && !el.getAttribute("poster")) return;
+    const sources=[...new Set(values.map(v=>absolute(v,base)).filter(Boolean))];
+    if (players.length>=32) {limited=true;return;}
+    const p={id:"p"+(players.length+1),frameId:0,access:frame?"partial":"full",
+      title:(el.getAttribute("title")||el.getAttribute("aria-label")||"").trim().slice(0,130),
+      playing,temporary,protection:protectedPlayer?"indicated":"none",sources};
+    playerFor.set(el,p);
+    players.push(p);
+  }
   const byId = new Map(), parents = [], families = new WeakMap();
   const google = /(^|\.)google\.(?:com|[a-z]{2}|com\.[a-z]{2}|co\.[a-z]{2})$/i.test(location.hostname);
   const youtube = /(^|\.)(youtube\.com|youtube-nocookie\.com|youtu\.be)$/.test(location.hostname);
@@ -378,8 +395,10 @@
         case "image": add(attr("href")||attr("xlink:href"),base,"image","SVG",{banner}); break;
         case "video": case "audio": {
           const poster=attr("poster");
+          const values=[el.currentSrc,attr("src"),attr("data-src"),attr("data-video-url")];
+          if (tag==="video") observePlayer(el,base,false,values);
           if (el.mediaKeys) protectedMedia=true;
-          else for (const src of [el.currentSrc,attr("src"),attr("data-src"),attr("data-video-url")]) {
+          else for (const src of values) {
             add(src,base,tag,"Player",{family:family(el),width:el.videoWidth,height:el.videoHeight,poster,title:attr("title")});
           }
           add(poster,base,"image","Capa de vídeo",{section:"thumb"});
@@ -389,6 +408,8 @@
           const parent=el.parentElement;
           if (!parent || parent.mediaKeys) break;
           const kind=parent.localName==="picture"?"image":parent.localName==="audio"?"audio":"video";
+          const p=playerFor.get(parent), href=absolute(attr("src")||attr("data-src"),base);
+          if (p && href && p.sources.length<16 && !p.sources.includes(href)) p.sources.push(href);
           const d={family:family(parent),poster:parent.poster,banner,ext:declared(attr("type"))};
           for (const key of ["src","data-src"]) add(attr(key),base,kind,"Fonte",{...d,height:attr("res")||attr("size")});
           for (const key of ["srcset","data-srcset","data-lazy-srcset"]) srcset(attr(key),base,d);
@@ -448,10 +469,19 @@
           if (key==="twitter:player") player(attr("content"),base);
           break;
         }
-        case "iframe": case "frame":
-          if (!player(attr("src"),base)) add(attr("src"),base,"","Quadro");
+        case "iframe": case "frame": {
+          const href=absolute(attr("src"),base), supported=player(href,base);
+          if (!supported) add(href,base,"","Quadro");
+          const before=players.length;
           try {if (el.contentDocument) walk(el.contentDocument,el.contentWindow);} catch { /* Cross-origin frame */ }
+          if (!href) break;
+          const host=new URL(href).hostname;
+          const lesson=/(^|\.)(?:player\.hotmart\.com(?:\.br)?|hotmartplayer\.com|hotmart\.video)$/.test(host);
+          const known=lesson || (supported && !/(^|\.)(?:soundcloud|mixcloud)\.com$/.test(host));
+          if (known && before===players.length) observePlayer(el,base,true,[href]);
+          else if (known && players.length===before+1) players[before].sources.push(href);
           break;
+        }
       }
       for (const key of ["data-download","data-download-url","data-file-url","data-attachment-url"]) {
         const candidate=attr(key);
@@ -508,7 +538,10 @@
   }
   captureVectors();
   const items=Array.from(list.values());
+  const videoAt=new Map();
+  for (const p of players) for (const url of p.sources) videoAt.set(url,p.id);
   for (const item of items) {
+    if (item.kind==="video" && videoAt.has(item.url)) item.playerId=videoAt.get(item.url);
     item.family=String(root(item.family));
     if (item.kind==="image") {
       if (!item.section && item.url.startsWith("data:") && (youtube || item.url.startsWith("data:image/svg+xml") || item.url.length<900)) item.section="icon";
@@ -517,5 +550,5 @@
     }
   }
   return {title:document.title.slice(0,250),url:location.href.slice(0,8192),items,limited,
-    blocked:blocked.size,protectedMedia,hotmart,streams:[...streams]};
+    blocked:blocked.size,protectedMedia,hotmart,players,streams:[...streams]};
 })();

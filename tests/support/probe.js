@@ -147,7 +147,9 @@ async function runProbe(url,phase) {
       input(url+"/aviso");
       await check("Página com player e anexo",()=>results?.url.endsWith("/aviso")&&!busy,25000);
       const notice=()=>$("mediaStatus").textContent;
-      const lesson={...results,url:"https://club.hotmart.com/aula",browser:true};
+      await check("O quadro do player atravessa a ponte Rust",()=>results.players?.[0]?.access==="partial",800);
+      const observed=results.players;
+      const lesson={...results,players:[],url:"https://club.hotmart.com/aula",browser:true};
       await check("Link manual explicado sem afirmar DRM",()=>/link manual/i.test(notice())&&!/DRM/.test(notice()),600);
       const configureBrowser=following=>configure({...settings,connected:true,following,firefoxVersion:settings.version});
       configureBrowser(true);
@@ -201,6 +203,23 @@ async function runProbe(url,phase) {
       await check("Material de apoio continua acessível",()=>shown.length===1 && results.items[shown[0]].name==="roteiro.pdf",600);
       setResults({...lesson,items:[...lesson.items,{kind:"video",name:"video.mp4",url:url+"/viagem.mp4",ext:"mp4"}]});
       await check("Vídeo direto não recebe aviso de indisponibilidade",()=>$("mediaStatus").hidden && $("count-video").textContent==="1",600);
+      const docs=["Exercícios.pdf","Diálogo.pdf","Diálogo.mp3"].map((name,i)=>({
+        name,kind:i===2?"audio":"document",material:true,url:url+"/material-"+i,ext:i===2?"mp3":"pdf"
+      }));
+      setResults({...lesson,players:observed,items:docs});
+      await check("Vídeo detectado não vira download",()=>$("count-video").textContent==="1" &&
+        $("summary").textContent.includes("1 vídeo detectado · 3 arquivos disponíveis") &&
+        document.querySelector("[data-group=video] .playerRow") && shown.length===3,900);
+      click("#all");
+      await check("Selecionar todos só marca os três anexos",()=>chosen.size===3,700);
+      click("[data-kind=video]");
+      await check("Filtro de vídeos exibe o estado sem caixa de download",()=>!$("results").hidden &&
+        $("emptyFilter").hidden && $("all").disabled && /parcial/i.test($("results").textContent),800);
+      await shot("33-player");
+      addFormats({selectionId:results.selectionId,searching:false,items:[{name:"Aula",kind:"video",playerId:observed[0].id,
+        url:url+"/viagem.mp4",format:"hd",quality:"720p",ext:"mp4"}]});
+      await check("Resolução substitui a linha sem duplicata",()=>!document.querySelector(".playerRow") &&
+        $("count-video").textContent==="1" && shown.length===1 && chosen.size===3,800);
       log("NOTICES_OK");
     } else if (phase==="gallery"){
       input("https://www.flickr.com/photos/nasacommons/9460188482");

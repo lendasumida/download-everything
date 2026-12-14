@@ -363,6 +363,10 @@ function pixels(f) {
   if (f.width || f.height) return (f.width || f.height*1.6)*(f.height || f.width*.75);
   return f.original ? Number.MAX_SAFE_INTEGER : 0;
 }
+function unresolved() {
+  const ready=new Set(results.items.filter(f=>f.kind==="video").map(f=>f.playerId));
+  return (results.players||[]).filter(p=>!ready.has(p.id));
+}
 function regroup() {
   const map = new Map();
   byIndex = new Map();
@@ -392,7 +396,7 @@ function regroup() {
     if (!sections[g.section]) g.section="other";
   }
   for (const key of Object.keys(kinds)) {
-    $("count-"+key).textContent = results ? families.filter(g=>bucket(g.section)===key).length : "";
+    $("count-"+key).textContent = results ? families.filter(g=>bucket(g.section)===key).length+(key==="video"?unresolved().length:0) : "";
   }
 }
 $("hotmartHelp").onclick=()=>$("hotmartOptions").showModal();
@@ -448,7 +452,7 @@ function showLessonStatus() {
 function showMediaStatus() {
   showLessonStatus();
   const {browser,hotmart,protectedMedia,blocked,items,searching,videoMessage}=results;
-  const unavailable=hotmart && !items.some(i=>i.kind==="video");
+  const unavailable=hotmart && !items.some(i=>i.kind==="video") && !(browser && results.players?.length);
   const showHelp=hotmart && (protectedMedia || (unavailable && !searching));
   let message=searching ? "Buscando qualidades de vídeo e áudio…" : videoMessage;
   if (hotmart && protectedMedia) {
@@ -477,11 +481,14 @@ function describeResults() {
   const domain = new URL(url).host;
   $("host").textContent = title?.trim() || domain;
   $("host").title = [title,domain].filter(Boolean).join(" · ");
-  const notes = [count(families.length),items.length>families.length ? items.length+" versões" : "",
+  const pending=unresolved().length;
+  const summary=pending ? (pending===1?"1 vídeo detectado":pending+" vídeos detectados")+" · "+
+    count(families.length)+(families.length===1?" disponível":" disponíveis") : count(families.length);
+  const notes = [summary,items.length>families.length ? items.length+" versões" : "",
     browser ? "Aba do Firefox" : "Link manual"];
   if (results.lessonPanel?.state==="opened" && items.some(i=>i.material)) notes.push("Materiais abertos pela extensão");
   if (limited) notes.push("Limite de análise atingido");
-  if (blocked && !results.hotmart && !searching && !videoMessage && !items.some(i=>i.kind==="video")) notes.push("Mídia sem link direto");
+  if (blocked && !pending && !results.hotmart && !searching && !videoMessage && !items.some(i=>i.kind==="video")) notes.push("Mídia sem link direto");
   $("summary").dataset.source=title?.trim() && title.trim()!==domain ? domain:"";
   $("summary").dataset.notes=notes.filter(Boolean).join("  ·  ");
   $("summary").title = [domain,$("summary").dataset.notes].join(" · ");
@@ -832,7 +839,7 @@ function updateSelection() {
   $("gallery").classList.toggle("selecting",!!chosen.size);
   for (const group of groups.values()) {
     mark(group.check,group.indexes);
-    group.counter.textContent=group.indexes.length;
+    group.counter.textContent=group.indexes.length+group.observed;
   }
   document.querySelectorAll("#results .select input").forEach(input=>{
     input.checked=chosen.has(Number(input.dataset.index));
@@ -896,7 +903,26 @@ function foldLabel() {
   $("fold").replaceChildren(icon(any?"chevrons-up":"chevrons-down"));
   $("fold").onclick=()=>{for (const g of groups.values()) g.toggle(!any,false,true);foldLabel();syncInspector();};
 }
-function groupNode(key,indexes,autoOpen,keep) {
+function playerStatus(p) {
+  if (p.protection==="indicated") return "O player sinalizou proteção. Use as opções da plataforma.";
+  if (p.protection==="uncertain") return "Não foi possível confirmar a origem do vídeo.";
+  if (p.access==="partial") return "Acesso parcial ao player. Ainda não foi possível verificar a reprodução.";
+  if (results.searching) return "Procurando as qualidades disponíveis…";
+  return (p.playing?"Em reprodução · ":"")+(p.temporary?"Endereço temporário, sem arquivo direto.":"Nenhum arquivo de vídeo disponível até agora.");
+}
+function playerRow(p) {
+  const row=el("div","playerRow");
+  const info=el("div","playerInfo");
+  info.append(el("strong","",p.title || (results.hotmart?"Vídeo da aula":"Vídeo incorporado")),el("p","",playerStatus(p)));
+  row.append(icon(p.protection==="indicated"?"shield-check":"video"),info);
+  if (results.hotmart) {
+    const help=el("button","linkBtn","Opções da Hotmart");
+    help.onclick=$("hotmartHelp").onclick;
+    row.append(help);
+  }
+  return row;
+}
+function groupNode(key,indexes,autoOpen,keep,players) {
   const [title]=sections[key];
   const node=el("section","group"), head=el("div","groupHead"), toggle=el("button","disclosure");
   node.dataset.group=key;
@@ -920,13 +946,14 @@ function groupNode(key,indexes,autoOpen,keep) {
     }
   } else if (indexes.length===1) node.classList.add("singleGroup");
   const more=el("button","linkBtn more");
-  inner.append(cards,more);
+  check.hidden=!indexes.length;
+  inner.append(...players.map(playerRow),cards,more);
   body.append(inner);
   const divider=Waves.create("rule");
   node.append(head,body,divider);
   const stateKey=(category||"all")+":"+key+":"+$("scope").value+($("filter").value||$("format").value?":filtered":"");
   const before=keep||0;
-  const g={indexes,check,counter,open:false,painted:0};
+  const g={indexes,check,counter,open:false,painted:0,observed:players.length};
   groups.set(key,g);
   const paint=(n)=>{
     const batch=document.createDocumentFragment();
@@ -972,16 +999,19 @@ function render(keep=false) {
     if (i!==undefined) buckets.get(results.items[i].material ? "material" : g.section).push(i);
   }
   const batch=document.createDocumentFragment();
-  const primary=[...buckets.keys()].some(k=>!secondary.includes(k)&&buckets.get(k).length);
+  const visiblePlayers=(!category || category==="video") && !ext && ["","content"].includes($("scope").value) ?
+    unresolved().filter(p=>!query || searchable([p.title,results.title,"vídeo",playerStatus(p)].join(" ")).includes(query)) : [];
+  const primary=visiblePlayers.length || [...buckets.keys()].some(k=>!secondary.includes(k)&&buckets.get(k).length);
   for (const [key,indexes] of buckets) {
-    if (!indexes.length) continue;
+    const players=key==="video"?visiblePlayers:[];
+    if (!indexes.length && !players.length) continue;
     indexes.sort((a,b)=>Number(byIndex.get(b).focus)-Number(byIndex.get(a).focus) || byIndex.get(b).size-byIndex.get(a).size);
     shown.push(...indexes);
     const autoOpen=!!(query||ext||category||$("scope").value||!secondary.includes(key)||!primary && !groups.size);
-    batch.append(groupNode(key,indexes,autoOpen,prior.get(key)));
+    batch.append(groupNode(key,indexes,autoOpen,prior.get(key),players));
   }
-  $("emptyFilter").hidden=!!shown.length || !!results.searching;
-  $("results").hidden=!shown.length;
+  $("emptyFilter").hidden=!!groups.size || !!results.searching;
+  $("results").hidden=!groups.size;
   $("reset").hidden=!results.items.length;
   const missingVideo=category==="video" && !results.items.some(i=>i.kind==="video") && (results.hotmart || results.protectedMedia);
   $("emptyFilter").querySelector("h2").textContent=missingVideo ?
@@ -998,7 +1028,7 @@ function render(keep=false) {
   chip("file",[category?kinds[category][0]:"",scope.value?scope.selectedOptions[0].textContent:"",ext.toUpperCase()].filter(Boolean).join(" · "));
   document.querySelectorAll("[data-kind]").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.kind===category)));
   const {source,notes}=$("summary").dataset;
-  $("summary").textContent=[source,shown.length===families.length?notes:shown.length+" de "+count(families.length)].filter(Boolean).join("  ·  ");
+  $("summary").textContent=[source,shown.length===families.length && visiblePlayers.length===unresolved().length?notes:visiblePlayers.length && !shown.length ? (visiblePlayers.length===1?"1 vídeo detectado":visiblePlayers.length+" vídeos detectados") : shown.length+" de "+count(families.length)].filter(Boolean).join("  ·  ");
   foldLabel();
   updateSelection();
   syncInspector();

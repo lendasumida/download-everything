@@ -100,4 +100,24 @@ for(const [path,kind,ext] of [
 assert.equal(cross.streams.length,3);
 assert(cross.streams.every(h=>!h.includes("evil") && !h.includes("other.test")));
 assert(!cross.items.some(i=>i.url.includes("settings/delete") || i.url.startsWith("javascript:")));
+function playerSemArquivo(){
+  const page="https://club.hotmart.com/aula";
+  const embedded=collect(page,[node("iframe",{src:"https://player.hotmart.com/video/demo"})]);
+  assert.equal(embedded.players?.length,1,"player da aula presente mesmo sem arquivo");
+  assert.equal(embedded.players[0].access,"partial");
+  assert.equal(embedded.items.filter(i=>i.kind==="video").length,0);
+  assert.equal(collect(page,[node("iframe",{src:"https://other.test/account"})]).players.length,0);
+  const temp=collect(page,[node("video",{},{
+    currentSrc:"blob:https://player.test/a",paused:false,readyState:4,videoWidth:1280,videoHeight:720
+  })]);
+  assert.equal(temp.players[0].playing,true);
+  assert.equal(temp.players[0].temporary,true);
+  assert.equal(temp.players[0].protection,"none");
+  assert.equal(temp.protectedMedia,false);
+  assert.equal(temp.items.some(i=>i.kind==="video"),false);
+  const direct=collect(page,[node("video",{src:"/video.mp4"})]);
+  assert.equal(direct.items.find(i=>i.kind==="video").playerId,direct.players[0].id);
+  assert.equal(protectedPage.players[0].protection,"indicated");
+}
+playerSemArquivo();
 console.log("OK · Imagens, anexos, tipos MIME, feeds, metadados, players, ações de aula e mídia protegida.");

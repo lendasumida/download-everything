@@ -68,7 +68,7 @@ browser.webRequest.onResponseStarted.addListener(observe,{urls:origins},["respon
 function collect(frames) {
   const top=frames.find(frame=>frame.frameId===0)?.result;
   if (!top?.items) throw new Error("Sem acesso à página principal");
-  const data={...top,items:[]}, urls=new Set(), streams=new Set();
+  const data={...top,players:[],items:[]}, urls=new Set(), streams=new Set();
   let budget=9800000;
   for (const {result:r,frameId} of frames.sort((a,b)=>a.frameId-b.frameId)) {
     if (!r?.items) continue;
@@ -76,6 +76,14 @@ function collect(frames) {
     data.hotmart||=r.hotmart;
     data.limited||=r.limited;
     data.protectedMedia||=r.protectedMedia;
+    for (const p of r.players || []) {
+      if (p.access==="partial" && frames.some(f=>f.frameId!==frameId &&
+          p.sources.includes(f.result?.url) && f.result?.players?.some(q=>q.access==="full"))) continue;
+      if (data.players.length>=32) {data.limited=true;break;}
+      const sources=p.sources.slice();
+      if (frameId && p.access==="full" && r.players.length===1 && !sources.includes(r.url)) sources.push(r.url);
+      data.players.push({...p,id:frameId+"-"+p.id,frameId,sources});
+    }
     for (const url of r.streams) if (streams.size<20) streams.add(url);
     for (const f of r.items) {
       const key=f.button ? "material:"+f.actionId : f.url;
@@ -83,7 +91,8 @@ function collect(frames) {
       budget-=JSON.stringify(f).length;
       if (data.items.length>=4000 || budget<0) { data.limited=true; break; }
       urls.add(key);
-      if (f.button) f.frameId=frameId;
+      f.frameId=frameId;
+      if (f.playerId) f.playerId=frameId+"-"+f.playerId;
       f.family=frameId+"-"+f.family;
       data.items.push(f);
     }
@@ -339,6 +348,7 @@ async function analyze(tab, automatic = false) {
     if (!automatic || sourceTab!==tab.id || currentScan?.url!==content.url || currentScan?.title!==content.title ||
         JSON.stringify(currentScan.lessonPanel)!==JSON.stringify(content.lessonPanel) ||
         currentScan.blocked!==content.blocked || currentScan.hotmart!==content.hotmart ||
+        JSON.stringify(currentScan.players)!==JSON.stringify(content.players) ||
         currentScan.protectedMedia!==content.protectedMedia || JSON.stringify(currentScan.streams)!==JSON.stringify(content.streams) ||
         JSON.stringify(currentScan.items)!==JSON.stringify(content.items)) {
       currentScan = {...content, scanId: crypto.randomUUID(), type: "scan", automatic};

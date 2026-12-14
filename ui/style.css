@@ -165,6 +165,12 @@ body:not(.dark) .seascape img{transform:translateY(50%)}
 #results,#jobs,#inspector{min-width:0;min-height:0;overflow:auto;overscroll-behavior:contain;padding:0 7px 20px 0;margin-right:-7px}
 #results,#emptyFilter,#inspector{grid-area:1/1}
 #results:focus-visible,#jobs:focus-visible{outline-offset:-2px}
+.playerRow{display:flex;align-items:center;gap:12px;padding:9px 4px 14px;font-size:var(--ui)}
+.playerRow>svg{width:17px;color:var(--muted);flex-shrink:0}
+.playerInfo{flex:1;min-width:0}
+.playerInfo strong{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:560}
+.playerInfo p{margin:3px 0 0;font-size:var(--label);color:var(--muted);line-height:1.4}
+.playerRow button{flex-shrink:0;color:var(--orange-ink)}
 .group{position:relative;min-width:0}
 .group:last-child{margin-bottom:6px}
 .groupHead,.inspectTitle{display:flex;align-items:center;min-height:var(--group);gap:9px}
