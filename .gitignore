@@ -1,0 +1,9 @@
+.tools/
+target/
+bin/
+obj/
+outputs/
+node_modules/
+*.user
+*.log
+__pycache__/

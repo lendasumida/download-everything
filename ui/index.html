@@ -1,0 +1,219 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: http: https:; media-src data: http: https:; object-src 'none'; form-action 'none'; base-uri 'none'; frame-src 'none'">
+  <meta name="referrer" content="no-referrer">
+  <title>Download Everything</title>
+  <link rel="stylesheet" href="style.css">
+  <script defer src="water.js"></script>
+  <script defer src="app.js"></script>
+</head>
+<body>
+  <div class="texture" aria-hidden="true"></div>
+  <header class="top">
+    <button id="home" class="brand" type="button" aria-label="Download Everything, ir ao início" title="Início">
+      <img src="icon.svg" width="42" height="42" alt=""><span>Download Everything</span>
+    </button>
+    <nav aria-label="Navegação principal">
+      <button data-page="explore" aria-current="page"><span class="nav-label">Explorar</span></button>
+      <button data-page="downloads"><span class="nav-label">Downloads</span><span id="runningCount" hidden></span></button>
+    </nav>
+    <div class="nav-right">
+      <button id="integration" aria-haspopup="dialog"><span id="lamp"></span><span id="connection">Conectar Firefox</span></button>
+      <button type="button" class="iconBtn" id="theme" title="Alternar tema" aria-label="Alternar tema" ><i data-icon="moon"></i></button>
+      <button type="button" class="iconBtn" id="preferences" title="Preferências" aria-label="Preferências" aria-haspopup="dialog"><i data-icon="settings"></i></button>
+    </div>
+    <canvas id="navLine"></canvas>
+  </header>
+  <main>
+    <section id="explore" class="page">
+      <div id="welcome">
+        <div class="input-deck">
+          <h1>Qual página vamos explorar?</h1>
+          <form id="address">
+            <div class="link-entry">
+              <label for="url"><i data-icon="link"></i></label>
+              <input id="url" type="text" inputmode="url" spellcheck="false" autocomplete="off" aria-label="Endereço da página" placeholder="Cole o link de uma página ou de um arquivo">
+              <button type="button" class="iconBtn" id="clearUrl" title="Limpar link" aria-label="Limpar link" hidden><i data-icon="x"></i></button>
+              <canvas id="scanLine"></canvas>
+            </div>
+            <button class="primary" type="submit" id="analyze">Analisar <i data-icon="arrow-right"></i></button>
+          </form>
+          <div class="home-support">
+            <button class="linkBtn" id="connect"><i data-icon="panels-top-left"></i><span>Usar aba do Firefox</span><kbd>Alt + Shift + D</kbd></button>
+            <span id="homeFollow"><button class="linkBtn" id="follow" hidden aria-pressed="false"><i data-icon="monitor"></i><span>Acompanhar aba</span></button></span>
+            <button class="linkBtn" id="back" hidden><i data-icon="arrow-left"></i>Voltar à galeria</button>
+            <div id="busy" role="status" hidden>Procurando arquivos…</div>
+          </div>
+        </div>
+        <div class="seascape" aria-hidden="true"><img src="arte/Inicio.png" alt=""></div>
+      </div>
+      <section id="gallery" hidden>
+        <div class="page-heading">
+          <div class="headline"><h1 id="host" dir="auto"></h1><p id="summary"></p></div>
+          <div class="search-tools" id="fileSearch" role="search" inert aria-hidden="true">
+           <input id="filter" type="text" spellcheck="false" autocomplete="off" placeholder="Nome, formato ou tamanho" aria-label="Buscar nos arquivos" disabled>
+           <button type="button" class="iconBtn" id="fileClose" title="Limpar e fechar busca" aria-label="Limpar e fechar busca" ><i data-icon="x"></i></button>
+          </div>
+          <button class="clear-group" id="fileChip" title="Limpar filtros" hidden><span></span><i data-icon="x"></i></button>
+          <div class="actions">
+           <button type="button" class="iconBtn" id="fileOpen" title="Buscar nos arquivos" aria-label="Buscar nos arquivos" aria-haspopup="false" aria-controls="fileSearch" aria-expanded="false" aria-keyshortcuts="Control+f"><i data-icon="search"></i></button>
+            <div class="anchor">
+              <button type="button" class="iconBtn" id="filtersButton" title="Filtrar arquivos e ajustar exibição" aria-label="Filtrar arquivos e ajustar exibição" aria-expanded="false" aria-controls="filters"><i data-icon="sliders-horizontal"></i></button>
+              <section class="popover" id="filters" aria-label="Filtros e exibição" hidden>
+                <div class="popHeading"><b>Filtros</b><button class="linkBtn" id="clearFilters">Limpar filtros</button></div>
+                <div class="filterFields">
+                  <select id="scope" aria-label="Filtrar por conteúdo">
+                    <option value="">Todos os itens</option>
+                    <option value="content">Só conteúdo</option>
+                    <option value="material" hidden>Materiais da aula</option>
+                    <option value="expanded" hidden>Busca ampliada</option>
+                    <option value="technical">Recursos e ícones</option>
+                  </select>
+                  <select id="format" aria-label="Filtrar por formato"><option value="">Todos os formatos</option></select>
+                </div>
+                <div id="categories" role="group" aria-label="Filtrar arquivos por tipo"></div>
+                <div class="popFoot">
+                  <div class="segment" aria-label="Modo de exibição" role="group">
+                    <button type="button" class="iconBtn" id="grid" title="Grade" aria-label="Grade" aria-pressed="true"><i data-icon="layout-grid"></i></button>
+                    <button type="button" class="iconBtn" id="list" title="Lista" aria-label="Lista" aria-pressed="false"><i data-icon="list"></i></button>
+                  </div>
+                  <button id="discard" class="linkBtn" title="Fechar esta análise"><i data-icon="x"></i>Fechar análise</button>
+                </div>
+              </section>
+            </div>
+            <button class="outline new-link" id="newLink"><i data-icon="link"></i>Novo link</button>
+          </div>
+        </div>
+        <div class="selectBar">
+          <label class="check"><input type="checkbox" id="all"><span id="allText">Selecionar todos</span></label>
+          <button type="button" class="iconBtn" id="fold" title="Recolher grupos" aria-label="Recolher grupos" hidden><i data-icon="chevrons-up"></i></button>
+          <button id="expandPage" class="linkBtn" hidden aria-busy="false"></button>
+          <span id="galleryFollow"></span>
+          <div id="batch" hidden>
+            <button type="button" class="iconBtn" id="unselect" title="Desmarcar todos" aria-label="Desmarcar todos" ><i data-icon="x"></i></button>
+            <span id="pickedCount" role="status"></span>
+            <button id="save" class="primary small" disabled><i data-icon="download"></i><span>Baixar seleção</span></button>
+          </div>
+        </div>
+        <div id="lessonStatus" class="notice" hidden>
+          <i data-icon="file-text"></i>
+          <span id="lessonMessage" role="status"></span>
+          <button id="retryLesson" class="linkBtn" aria-busy="false">Tentar novamente</button>
+        </div>
+        <div id="mediaStatus" class="notice" hidden>
+          <i id="mediaStatusIcon"></i><span id="mediaStatusText" role="status"></span>
+          <button id="hotmartHelp" class="linkBtn" aria-haspopup="dialog" hidden>Opções da Hotmart</button>
+        </div>
+        <div id="workspace">
+          <div id="results" tabindex="0" aria-label="Arquivos encontrados"></div>
+          <div id="emptyFilter" class="center" hidden><i data-icon="search"></i><h2>Nenhum arquivo encontrado</h2><p id="noResults"></p><button class="outline" id="reset">Limpar filtros</button></div>
+          <aside id="inspector" aria-label="Prévia do arquivo" aria-hidden="true" inert>
+            <div class="inspectInner">
+              <div class="inspectTitle">Prévia <button type="button" class="iconBtn" id="hideInspector" title="Fechar prévia" aria-label="Fechar prévia" ><i data-icon="x"></i></button></div>
+              <button id="sidePhoto" type="button" title="Ampliar imagem" aria-label="Ampliar imagem"></button>
+              <h2 id="sideName" dir="auto"></h2>
+              <div id="sideInfo"></div>
+              <fieldset id="versionsList"></fieldset>
+              <button id="sideOrigin" class="linkBtn" hidden><i data-icon="scan-search"></i>Buscar tamanhos na origem</button>
+              <div class="waterGap"><canvas id="previewLine"></canvas></div>
+              <button class="primary wide" id="sideDownload"><i data-icon="download"></i>Baixar imagem</button>
+            </div>
+          </aside>
+        </div>
+      </section>
+    </section>
+    <section id="downloads" class="page" hidden>
+      <div class="page-heading">
+        <div class="headline"><h1>Downloads</h1><p id="stats"></p></div>
+        <div class="search-tools" id="jobSearch" role="search" inert aria-hidden="true">
+           <input id="findJob" type="text" spellcheck="false" autocomplete="off" placeholder="Buscar em downloads" aria-label="Buscar em downloads" disabled>
+           <button type="button" class="iconBtn" id="jobClose" title="Limpar e fechar busca" aria-label="Limpar e fechar busca" ><i data-icon="x"></i></button>
+          </div>
+          <button class="clear-group" id="jobChip" title="Limpar filtros" hidden><span></span><i data-icon="x"></i></button>
+          <div class="actions">
+           <button type="button" class="iconBtn" id="jobOpen" title="Buscar em downloads" aria-label="Buscar em downloads" aria-haspopup="false" aria-controls="jobSearch" aria-expanded="false" aria-keyshortcuts="Control+f"><i data-icon="search"></i></button>
+          <div class="anchor">
+            <button type="button" class="iconBtn" id="jobFiltersButton" title="Filtrar downloads e gerenciar histórico" aria-label="Filtrar downloads e gerenciar histórico" aria-expanded="false" aria-controls="jobFilters"><i data-icon="sliders-horizontal"></i></button>
+            <section class="popover" id="jobFilters" aria-label="Filtros de downloads" hidden>
+              <b>Exibir downloads</b>
+              <select id="jobFilter" aria-label="Filtrar por estado"><option value="">Todos os estados</option><option value="active">Em andamento</option><option value="done">Concluídos</option><option value="other">Interrompidos</option></select>
+              <button class="linkBtn" id="clearJobs"><i data-icon="trash-2"></i>Limpar histórico</button>
+            </section>
+          </div>
+          <button class="outline new-link" id="folder" title="Abrir a pasta dos downloads por link"><i data-icon="folder-open"></i>Abrir pasta</button>
+        </div>
+      </div>
+      <div id="jobs" tabindex="0" aria-label="Lista de downloads"></div>
+      <div id="noJobs" class="center" hidden><i data-icon="folder-down"></i><h2>Sem downloads por aqui</h2><p>Os downloads do Firefox conectado e os arquivos<br>que você escolher na galeria aparecem aqui.</p><button class="outline" id="return">Explorar arquivos</button></div>
+    </section>
+  </main>
+  <dialog id="help" aria-labelledby="helpTitle">
+    <button class="iconBtn close" aria-label="Fechar"><i data-icon="x"></i></button>
+    <div class="dialogIcon"><i data-icon="plug"></i></div>
+    <h2 id="helpTitle">Conectar o Firefox</h2>
+    <p id="helpStatus"></p>
+    <ol>
+      <li>No Firefox, abra este endereço na barra de navegação.
+        <button class="path" id="copyDebug" title="Copiar endereço"><code>about:debugging#/runtime/this-firefox</code><i data-icon="copy"></i></button>
+      </li>
+      <li><span id="reloadHint" hidden>Se a versão continuar diferente, remova apenas a extensão temporária do Download Everything. </span>Escolha <strong>Carregar extensão temporária</strong>. No campo de nome do arquivo, cole o caminho abaixo e clique em <strong>Abrir</strong>.
+        <button class="path" id="copyZip" title="Copiar caminho da extensão"><code id="zipPath"></code><i data-icon="copy"></i></button>
+        <button class="linkBtn" id="zip"><i data-icon="folder-open"></i>Mostrar o ZIP na pasta</button>
+      </li>
+      <li>Na página que quiser analisar, clique no ícone da extensão ou use <strong>Alt + Shift + D</strong>. Os downloads comuns aparecem automaticamente.</li>
+    </ol>
+    <div class="notice"><i data-icon="info"></i><span>Esta versão de teste precisa ser carregada de novo se você reiniciar o Firefox. Janelas privativas ficam de fora.</span></div>
+    <div class="actions"><button class="primary close">Entendi</button></div>
+  </dialog>
+  <dialog id="hotmartOptions" aria-labelledby="hotmartTitle">
+    <button class="iconBtn close" aria-label="Fechar"><i data-icon="x"></i></button>
+    <div class="dialogIcon"><i data-icon="video"></i></div>
+    <h2 id="hotmartTitle">Acesso às aulas da Hotmart</h2>
+    <h3>Materiais da aula</h3>
+    <p>Na aula, pressione <strong>Alt + Shift + D</strong>. A extensão abre <strong>Materiais</strong> quando reconhece a seção. Se a lista não aparecer, abra a seção e repita o atalho. Mantenha a aula aberta até os downloads começarem.</p>
+    <h3>Sou aluno</h3>
+    <p>Para uma aula hospedada no Hotmart Player, abra o curso no aplicativo da Hotmart no celular. Entre na aula e toque em <strong>Baixar</strong>. A aula fica nos itens baixados do curso. Reconecte o celular à internet a cada 14 dias para renovar o acesso offline.</p>
+    <p>Se precisar do arquivo no computador, peça uma cópia ao produtor.</p>
+    <h3>Sou produtor ou editor</h3>
+    <p>Na Biblioteca de Vídeos, localize a aula, abra o menu de três pontos e escolha <strong>Baixar</strong>.</p>
+    <button class="path" id="copyLibrary" title="Copiar endereço da Biblioteca de Vídeos" aria-label="Copiar endereço da Biblioteca de Vídeos"><code>https://play.hotmart.com/library</code><i data-icon="copy"></i></button>
+    <div class="actions"><button class="primary close">Entendi</button></div>
+  </dialog>
+  <dialog id="settings" aria-labelledby="prefsTitle">
+    <button class="iconBtn close" aria-label="Fechar"><i data-icon="x"></i></button>
+    <h2 id="prefsTitle">Preferências</h2>
+    <h3>Aparência</h3>
+    <div class="themePicks" role="group" aria-label="Tema">
+      <button class="pick" data-tone="light"><i data-icon="sun"></i><span>Claro<small>Sal · 42%</small></span></button>
+      <button class="pick" data-tone="dark"><i data-icon="moon"></i><span>Escuro<small>Bruma · 42%</small></span></button>
+      <button class="pick" data-tone="system"><i data-icon="monitor"></i><span>Sistema<small>Windows</small></span></button>
+    </div>
+    <div class="motion"><label class="check"><input id="reduce" type="checkbox"><span>Reduzir movimento</span></label></div>
+    <h3>Downloads por link</h3>
+    <p>O app separa os arquivos em subpastas por tipo.</p>
+    <button class="path" id="choose" title="Alterar pasta"><code id="folderPath"></code><i data-icon="folder-open"></i></button>
+    <h3>Integração com o Firefox</h3>
+    <p>O Firefox controla a pasta e as confirmações dos downloads do navegador. Use Alt + Shift + D para analisar uma aba ou ative Acompanhar aba.</p>
+    <div class="controls"><button class="outline" id="toggle">Desativar conexão</button><button class="linkBtn" id="setup">Como conectar</button></div>
+    <details><summary>Privacidade</summary>
+      <p>As prévias e os players consultam os sites de origem. Buscar mais verifica a página pública com yt-dlp e gallery-dl, sem os cookies do Firefox. A galeria fica na memória. O app guarda as preferências visuais e os últimos 150 downloads concluídos neste PC, sem os links de origem.</p>
+    </details>
+    <div class="actions"><small id="versions"></small><button class="primary close">Pronto</button></div>
+  </dialog>
+  <dialog id="viewer" aria-labelledby="fileTitle">
+    <button class="iconBtn close" aria-label="Fechar"><i data-icon="x"></i></button>
+    <div id="preview"></div>
+    <div class="viewerBar"><div class="grow"><h2 id="fileTitle"></h2><p id="details"></p></div>
+    <button id="origin" class="linkBtn" hidden><i data-icon="scan-search"></i>Buscar tamanhos na origem</button>
+    <div id="viewerOptions"></div><button class="primary" id="single"><i data-icon="download"></i>Baixar</button></div>
+  </dialog>
+  <dialog id="confirm" aria-labelledby="confirmTitle">
+    <h2 id="confirmTitle"></h2><p id="confirmText"></p>
+    <div class="actions"><button class="outline close">Voltar</button><button class="primary" id="proceed">Confirmar</button></div>
+  </dialog>
+  <div id="toast" role="status" hidden><i data-icon="info"></i><span></span><button id="goQueue" class="linkBtn" hidden>Ver fila <i data-icon="arrow-right"></i></button><button aria-label="Fechar aviso" class="iconBtn"><i data-icon="x"></i></button></div>
+</body>
+</html>

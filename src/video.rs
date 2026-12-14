@@ -1,0 +1,698 @@
+//! Resolve a page to explicit audio/video choices, keeping temporary stream URLs out of the UI.
+use crate::media::{Media, Scan, safe_name, web_url};
+use anyhow::{Context, Result, bail, ensure};
+use serde_json::Value;
+use std::{
+    collections::{HashMap, HashSet},
+    env, fs, io,
+    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    path::{Path, PathBuf},
+    process::Stdio,
+    time::Duration,
+};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncReadExt, BufReader},
+    process::{Child, Command},
+    time::timeout,
+};
+use windows_sys::Win32::System::{
+    JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+        SetInformationJobObject,
+    },
+    Threading::CREATE_NO_WINDOW,
+};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Source {
+    url: String,
+    provider: &'static str,
+}
+
+fn canonical(input: &str, stream: bool) -> Option<Source> {
+    let mut u = web_url(input)?;
+    let h = u.domain().unwrap_or_default();
+    let site = |d: &str| h == d || h.strip_suffix(d).is_some_and(|s| s.ends_with('.'));
+    let path = u.path().trim_matches('/');
+    if site("youtube.com") || site("youtube-nocookie.com") || site("youtu.be") {
+        let id = if site("youtu.be") {
+            path.split('/').next()?.to_owned()
+        } else if path == "watch" {
+            u.query_pairs().find(|(key, _)| key == "v")?.1.into_owned()
+        } else {
+            let (mode, tail) = path.split_once('/')?;
+            if !matches!(mode, "embed" | "shorts" | "live" | "v") {
+                return None;
+            }
+            tail.split('/').next()?.to_owned()
+        };
+        if id.len() != 11
+            || !id
+                .bytes()
+                .all(|v| v.is_ascii_alphanumeric() || matches!(v, b'_' | b'-'))
+        {
+            return None;
+        }
+        return Some(Source {
+            url: format!("https://www.youtube.com/watch?v={id}"),
+            provider: "YouTube",
+        });
+    }
+    if site("vimeo.com")
+        && path
+            .trim_start_matches("video/")
+            .split('/')
+            .next()
+            .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return Some(Source {
+            url: u.into(),
+            provider: "Vimeo",
+        });
+    }
+    let first = path.split('/').next().unwrap_or_default();
+    let starts = |modes: &[&str]| {
+        modes.contains(&first) && path.split_once('/').is_some_and(|(_, id)| !id.is_empty())
+    };
+    let param = |key: &str| u.query_pairs().any(|(k, v)| k == key && !v.is_empty());
+    let named = if (site("dailymotion.com") && starts(&["video", "embed", "player"]))
+        || (site("dai.ly") && !path.is_empty())
+    {
+        Some("Dailymotion")
+    } else if (site("wistia.net") || site("wistia.com")) && starts(&["medias", "embed"]) {
+        Some("Wistia")
+    } else if h == "w.soundcloud.com" && param("url")
+        || (site("soundcloud.com")
+            && path.split('/').count() == 2
+            && !matches!(
+                first,
+                "you"
+                    | "discover"
+                    | "search"
+                    | "settings"
+                    | "charts"
+                    | "upload"
+                    | "pages"
+                    | "terms"
+            ))
+    {
+        Some("SoundCloud")
+    } else if site("bandcamp.com") && starts(&["track", "EmbeddedPlayer"]) {
+        Some("Bandcamp")
+    } else if site("tiktok.com") && (path.contains("/video/") || starts(&["embed", "v", "t"])) {
+        Some("TikTok")
+    } else if site("twitch.tv")
+        && (starts(&["videos"])
+            || path.contains("/clip/")
+            || (h == "clips.twitch.tv" && !path.is_empty())
+            || (h == "player.twitch.tv" && param("video")))
+    {
+        Some("Twitch")
+    } else if site("instagram.com") && starts(&["p", "reel", "tv"]) {
+        Some("Instagram")
+    } else if site("facebook.com")
+        && ((first == "watch" && param("v")) || path.contains("/videos/") || starts(&["reel"]))
+    {
+        Some("Facebook")
+    } else if (site("x.com") || site("twitter.com")) && path.contains("/status/") {
+        Some("X")
+    } else if (site("reddit.com") && path.contains("/comments/"))
+        || (site("redd.it") && !path.is_empty())
+    {
+        Some("Reddit")
+    } else if site("streamable.com")
+        && (starts(&["e"])
+            || (!path.is_empty()
+                && !path.contains('/')
+                && !matches!(first, "login" | "signup" | "upload")))
+    {
+        Some("Streamable")
+    } else if site("loom.com") && starts(&["share", "embed"]) {
+        Some("Loom")
+    } else if site("ted.com") && starts(&["talks"]) {
+        Some("TED")
+    } else if site("bilibili.com") && starts(&["video"]) {
+        Some("Bilibili")
+    } else if site("mixcloud.com")
+        && path.contains('/')
+        && !matches!(first, "discover" | "settings" | "categories")
+    {
+        Some("Mixcloud")
+    } else if site("rumble.com") && (path.ends_with(".html") || starts(&["embed"])) {
+        Some("Rumble")
+    } else if h == "players.brightcove.net" && (param("videoId") || param("videoid")) {
+        Some("Brightcove")
+    } else if h == "play.vidyard.com" && !path.is_empty() {
+        Some("Vidyard")
+    } else {
+        None
+    };
+    if let Some(provider) = named {
+        u.set_fragment(None);
+        return Some(Source {
+            url: u.into(),
+            provider,
+        });
+    }
+    let path = path.to_ascii_lowercase();
+    let provider = if path.ends_with(".m3u8") {
+        "HLS"
+    } else if path.ends_with(".mpd") {
+        "DASH"
+    } else if stream {
+        "Streaming"
+    } else {
+        return None;
+    };
+    u.set_fragment(None);
+    Some(Source {
+        url: u.into(),
+        provider,
+    })
+}
+
+pub fn standalone(url: &str) -> bool {
+    canonical(url, false).is_some()
+}
+pub fn sources(scan: &Scan) -> Vec<Source> {
+    if scan.protected_media {
+        return vec![];
+    }
+    let mut known = HashSet::new();
+    let mut sources = Vec::new();
+    for s in canonical(&scan.url, false)
+        .into_iter()
+        .chain(scan.streams.iter().filter_map(|u| canonical(u, true)))
+    {
+        if known.insert(s.url.clone()) {
+            sources.push(s);
+        }
+    }
+    sources
+}
+
+pub fn notice(scan: &Scan, failed: bool) -> &'static str {
+    if scan.hotmart && (scan.protected_media || !scan.items.iter().any(|item| item.kind == "video"))
+    {
+        // The panel handles the Hotmart notice using current connection state, which
+        // may change without any new gallery items being sent by the browser.
+        ""
+    } else if scan.protected_media {
+        "O player indicou mídia protegida. Use o modo offline da plataforma quando disponível."
+    } else if failed {
+        "Alguns vídeos não disponibilizaram uma qualidade para baixar. Tente atualizar a página ou abrir o vídeo no Firefox."
+    } else if scan.blocked > 0
+        && !scan
+            .items
+            .iter()
+            .any(|i| i.kind == "video" || i.kind == "audio")
+    {
+        "O player usa um endereço temporário. Nenhum arquivo de mídia direto foi identificado."
+    } else {
+        ""
+    }
+}
+
+fn command() -> Result<Command> {
+    let dir = env::current_exe()?
+        .parent()
+        .context("Pasta do app indisponível")?
+        .join("video");
+    let exe = dir.join("yt-dlp.exe");
+    ensure!(
+        exe.is_file() && dir.join("ffmpeg.exe").is_file() && dir.join("ffprobe.exe").is_file(),
+        "Para obter qualidades de vídeo, mantenha a pasta video do pacote ao lado do aplicativo."
+    );
+    let mut cmd = Command::new(exe);
+    cmd.creation_flags(CREATE_NO_WINDOW)
+        .current_dir(&dir)
+        .kill_on_drop(true)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .args([
+            "--ignore-config",
+            "--no-plugin-dirs",
+            "--no-playlist",
+            "--playlist-items",
+            "1",
+            "--no-cache-dir",
+            "--no-warnings",
+            "--no-remote-components",
+            "--no-js-runtimes",
+            "--socket-timeout",
+            "12",
+            "--retries",
+            "1",
+            "--fragment-retries",
+            "2",
+            "--abort-on-unavailable-fragments",
+            "--encoding",
+            "utf-8",
+            "--ffmpeg-location",
+        ])
+        .arg(&dir);
+    let node = dir.join("node.exe");
+    let node = if node.is_file() {
+        node
+    } else {
+        PathBuf::from(env::var_os("ProgramFiles").unwrap_or_default()).join("nodejs/node.exe")
+    };
+    if node.is_file() {
+        cmd.arg("--js-runtimes")
+            .arg(format!("node:{}", node.display()));
+    }
+    Ok(cmd)
+}
+
+// Closing the last job handle also stops subprocesses (Node or FFmpeg) on cancel/exit.
+pub(crate) fn spawn(cmd: &mut Command) -> Result<(Child, OwnedHandle)> {
+    // SAFETY: no inherited handles or name, and the returned job has a single owner.
+    let handle = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+    if handle.is_null() {
+        return Err(io::Error::last_os_error().into());
+    }
+    // SAFETY: CreateJobObjectW succeeded. All pointers below refer to live handles and
+    // the limits structure remains in scope until the synchronous call returns.
+    let job = unsafe { OwnedHandle::from_raw_handle(handle) };
+    let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    if unsafe {
+        SetInformationJobObject(
+            handle,
+            JobObjectExtendedLimitInformation,
+            (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+            std::mem::size_of_val(&limits) as u32,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error().into());
+    }
+    let child = cmd
+        .spawn()
+        .context("Não foi possível iniciar o suporte de vídeo.")?;
+    let process = child
+        .raw_handle()
+        .context("O processo de vídeo terminou antes da leitura.")?;
+    // SAFETY: both handles are owned by live objects for the duration of the call.
+    if unsafe { AssignProcessToJobObject(job.as_raw_handle(), process) } == 0 {
+        return Err(io::Error::last_os_error().into());
+    }
+    Ok((child, job))
+}
+
+async fn probe(input: &Source) -> Result<Value> {
+    let mut cmd = command()?;
+    cmd.args(["--skip-download", "--dump-single-json", "--", &input.url]);
+    let (mut child, _job) = spawn(&mut cmd)?;
+    let mut bytes = Vec::new();
+    let mut out = child
+        .stdout
+        .take()
+        .context("Saída ausente")?
+        .take(16 * 1024 * 1024);
+    out.read_to_end(&mut bytes).await?;
+    ensure!(
+        out.limit() > 0 && child.wait().await?.success(),
+        "Mídia indisponível."
+    );
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
+/// Extra discovery is explicitly requested for the current public page.
+/// Never replace a playlist request with a batch download.
+pub(crate) async fn discover(page: &str) -> Vec<Media> {
+    if standalone(page) {
+        return Vec::new();
+    }
+    let source = Source {
+        url: page.into(),
+        provider: "Player da página",
+    };
+    let Ok(Ok(meta)) = timeout(Duration::from_secs(32), probe(&source)).await else {
+        return Vec::new();
+    };
+    let mut result = formats(&meta, &source, usize::MAX);
+    for file in &mut result {
+        file.family = "expanded-player".into();
+        file.local = true;
+    }
+    result
+}
+
+fn text<'a>(v: &'a Value, k: &str) -> &'a str {
+    v[k].as_str().unwrap_or_default()
+}
+fn num(v: &Value, k: &str) -> u32 {
+    v[k].as_f64().unwrap_or_default().round() as u32
+}
+fn usable(f: &Value) -> bool {
+    let id = text(f, "format_id");
+    !id.is_empty()
+        && id.len() < 100
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+        && (f["has_drm"].is_null() || f["has_drm"] == false)
+        && matches!(
+            text(f, "protocol"),
+            "https" | "http" | "m3u8_native" | "m3u8" | "http_dash_segments"
+        )
+        && matches!(
+            text(f, "ext"),
+            "mp4" | "webm" | "m4a" | "mkv" | "mp3" | "ogg" | "opus" | "aac" | "mov"
+        )
+}
+fn formats(meta: &Value, input: &Source, group: usize) -> Vec<Media> {
+    if meta["is_live"] == true || meta["has_drm"] == true || text(meta, "_type") == "playlist" {
+        return vec![];
+    }
+    let Some(raw) = meta["formats"].as_array() else {
+        return vec![];
+    };
+    let list = raw
+        .iter()
+        .take(700)
+        .filter(|f| usable(f))
+        .collect::<Vec<_>>();
+    let audio: Vec<_> = list
+        .iter()
+        .copied()
+        .filter(|f| text(f, "vcodec") == "none" && text(f, "acodec") != "none")
+        .collect();
+    let title = match text(meta, "title") {
+        "" => input.provider,
+        t => t,
+    };
+    let clean_title = title
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(84)
+        .collect::<String>();
+    let poster = web_url(text(meta, "thumbnail"))
+        .map(String::from)
+        .unwrap_or_default();
+    let mut choices = HashMap::new();
+    for f in list {
+        let (acodec, vcodec, ext, id) = (
+            text(f, "acodec"),
+            text(f, "vcodec"),
+            text(f, "ext"),
+            text(f, "format_id"),
+        );
+        let is_audio = vcodec == "none" || matches!(ext, "m4a" | "mp3" | "opus" | "ogg" | "aac");
+        if is_audio
+            && (acodec == "none" || (acodec.is_empty() && num(f, "abr") == 0 && num(f, "tbr") == 0))
+        {
+            continue;
+        }
+        let mut format = id.to_string();
+        let (mut width, mut height) = (num(f, "width"), num(f, "height"));
+        let br = num(f, "abr").max(if is_audio { num(f, "tbr") } else { 0 });
+        let mut out_ext = ext;
+        let (kind, quality) = if is_audio {
+            width = 0;
+            height = 0;
+            (
+                "audio",
+                if br > 0 {
+                    format!("{br} kbps")
+                } else {
+                    "Áudio".into()
+                },
+            )
+        } else {
+            if acodec == "none" {
+                let Some(track) = audio.iter().copied().max_by_key(|a| {
+                    let ext_match = if ext == "mp4" { "m4a" } else { ext };
+                    (
+                        text(a, "ext") == ext_match,
+                        text(a, "acodec").starts_with("mp4a") || text(a, "acodec") == "opus",
+                        num(a, "audio_channels") <= 2,
+                        !text(a, "format_id").contains("drc"),
+                        num(a, "abr"),
+                    )
+                }) else {
+                    continue;
+                };
+                if text(track, "ext") != ext && !(ext == "mp4" && text(track, "ext") == "m4a") {
+                    out_ext = "mkv";
+                }
+                format.push('+');
+                format.push_str(text(track, "format_id"));
+            }
+            if height == 0 {
+                height = num(meta, "height");
+                width = num(meta, "width");
+            }
+            let resolution = if width > 0 { width.min(height) } else { height };
+            (
+                "video",
+                if resolution > 0 {
+                    format!("{resolution}p")
+                } else {
+                    "Qualidade original".into()
+                },
+            )
+        };
+        let score = (
+            text(f, "protocol") == "https" || text(f, "protocol") == "http",
+            vcodec.starts_with("avc1") || acodec.starts_with("mp4a"),
+            num(f, "fps"),
+            num(f, "tbr"),
+            !id.contains("drc"),
+        );
+        let key = (kind, out_ext, width, height, if is_audio { br } else { 0 });
+        if choices.get(&key).is_some_and(|(old, _)| old >= &score) {
+            continue;
+        }
+        let media = Media {
+            name: safe_name(&format!("{clean_title} - {quality}.{out_ext}")),
+            kind: kind.into(),
+            source: input.provider.into(),
+            ext: out_ext.into(),
+            url: input.url.clone(),
+            label: clean_title.clone(),
+            family: format!("player-{group}"),
+            format,
+            quality,
+            width,
+            height,
+            bitrate: br,
+            poster: poster.clone(),
+            ..Default::default()
+        };
+        choices.insert(key, (score, media));
+    }
+    let mut out: Vec<_> = choices.into_values().map(|(_, f)| f).collect();
+    out.sort_by_key(|f| {
+        (
+            f.kind != "video",
+            std::cmp::Reverse(f.height),
+            std::cmp::Reverse(f.bitrate),
+            f.ext != "mp4",
+            f.ext.clone(),
+        )
+    });
+    out
+}
+
+pub struct Resolved {
+    pub items: Vec<Media>,
+    pub failed: bool,
+    pub message: String,
+    pub pending: bool,
+}
+pub async fn resolve(sources: Vec<Source>, mut emit: impl FnMut(Resolved)) {
+    let mut result = Resolved {
+        items: vec![],
+        failed: false,
+        message: String::new(),
+        pending: false,
+    };
+    if let Err(e) = command() {
+        result.message = e.to_string();
+        emit(result);
+        return;
+    }
+    let mut tasks = tokio::task::JoinSet::new();
+    let mut iter = sources.into_iter().enumerate();
+    loop {
+        while tasks.len() < 2 {
+            let Some((idx, s)) = iter.next() else {
+                break;
+            };
+            tasks.spawn(async move {
+                match timeout(Duration::from_secs(38), probe(&s)).await {
+                    Ok(Ok(data)) => formats(&data, &s, idx),
+                    _ => vec![],
+                }
+            });
+        }
+        let Some(next) = tasks.join_next().await else {
+            break;
+        };
+        let items = next.unwrap_or_default();
+        result.failed |= items.is_empty();
+        if !items.is_empty() {
+            emit(Resolved {
+                items,
+                failed: false,
+                message: String::new(),
+                pending: true,
+            });
+        }
+    }
+    emit(result);
+}
+
+pub async fn save(file: &Media, stage: &Path, progress: impl Fn(u64, u64)) -> Result<PathBuf> {
+    ensure!(!file.format.is_empty(), "Escolha uma qualidade primeiro.");
+    fs::create_dir_all(stage)?;
+    ensure!(
+        !fs::symlink_metadata(stage)?.is_symlink(),
+        "Pasta de vídeo inválida."
+    );
+    let mut cmd = command()?;
+    cmd.args(["--no-mtime","--continue","--no-overwrites","--newline","--progress","--progress-delta","0.3",
+        "--progress-template","download:DE %(progress.downloaded_bytes)s %(progress.total_bytes)s %(progress.total_bytes_estimate)s",
+        "--no-color","--no-simulate","--format",&file.format,"--paths"]).arg(stage)
+        .args(["-o","arquivo.%(ext)s"]);
+    if file.format.contains('+') {
+        cmd.args(["--merge-output-format", &file.ext]);
+    }
+    cmd.args(["--", &file.url]);
+    let (mut child, _job) = spawn(&mut cmd)?;
+    let mut lines = BufReader::new(child.stdout.take().context("Saída indisponível.")?).lines();
+    let mut last = 0;
+    let mut completed = 0;
+    while let Some(line) = lines.next_line().await? {
+        if let Some(data) = line.strip_prefix("DE ") {
+            let mut bytes = data
+                .split_ascii_whitespace()
+                .map(|n| n.parse::<u64>().unwrap_or(0));
+            let done = bytes.next().unwrap_or(0);
+            let total = bytes.max().unwrap_or(0);
+            if done < last {
+                completed += last;
+            }
+            last = done;
+            progress(
+                completed + done,
+                if total > 0 { completed + total } else { 0 },
+            );
+        }
+    }
+    if !child.wait().await?.success() {
+        bail!(
+            "O provedor não entregou esta qualidade. Atualize a análise ou escolha outra versão."
+        );
+    }
+    let path = stage.join(format!("arquivo.{}", file.ext));
+    ensure!(
+        fs::symlink_metadata(&path).is_ok_and(|m| m.is_file() && m.len() > 0),
+        "Não foi possível concluir a montagem do vídeo."
+    );
+    Ok(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn providers() {
+        for url in [
+            "https://www.youtube.com/shorts/aqz-KE-bpKQ",
+            "https://www.youtube-nocookie.com/embed/aqz-KE-bpKQ?time=0",
+            "https://youtu.be/aqz-KE-bpKQ?t=1",
+        ] {
+            assert_eq!(
+                canonical(url, false).unwrap().url,
+                "https://www.youtube.com/watch?v=aqz-KE-bpKQ"
+            );
+        }
+        for url in [
+            "https://evilyoutube.com/watch?v=aqz-KE-bpKQ",
+            "https://youtube.com/watch?v=xx",
+            "file:///fake.m3u8",
+        ] {
+            assert!(!standalone(url));
+        }
+        let scan = Scan {
+            streams: vec!["https://example.test/player.m3u8".into()],
+            protected_media: true,
+            ..Default::default()
+        };
+        assert!(sources(&scan).is_empty());
+    }
+    #[test]
+    fn recognizes_public_media_routes_not_homepages() {
+        for (url, expected) in [
+            ("https://youtube.com/watch?v=aqz-KE-bpKQ", "YouTube"),
+            ("https://player.vimeo.com/video/12345", "Vimeo"),
+            ("https://www.dailymotion.com/video/xabc", "Dailymotion"),
+            ("https://dai.ly/xabc", "Dailymotion"),
+            ("https://soundcloud.com/artista/musica", "SoundCloud"),
+            ("https://artista.bandcamp.com/track/musica", "Bandcamp"),
+            ("https://www.tiktok.com/@perfil/video/1234", "TikTok"),
+            ("https://www.twitch.tv/videos/1234", "Twitch"),
+            ("https://www.instagram.com/reel/abc/", "Instagram"),
+            ("https://www.facebook.com/watch/?v=12345", "Facebook"),
+            ("https://x.com/user/status/12345", "X"),
+            ("https://www.reddit.com/r/demo/comments/abc", "Reddit"),
+            ("https://streamable.com/abc", "Streamable"),
+            ("https://www.loom.com/share/abc", "Loom"),
+            ("https://fast.wistia.net/embed/iframe/abc", "Wistia"),
+            ("https://www.ted.com/talks/ted_talk", "TED"),
+            ("https://www.bilibili.com/video/BVabc/", "Bilibili"),
+            ("https://www.mixcloud.com/dj/example/", "Mixcloud"),
+            ("https://rumble.com/embed/example/", "Rumble"),
+            (
+                "https://players.brightcove.net/1/a/index.html?videoId=123",
+                "Brightcove",
+            ),
+            ("https://play.vidyard.com/watch/example", "Vidyard"),
+        ] {
+            assert_eq!(
+                canonical(url, false).map(|s| s.provider),
+                Some(expected),
+                "{url}"
+            );
+        }
+        for url in [
+            "https://example.net",
+            "https://instagram.com/person",
+            "https://notsoundcloud.com/a/b",
+            "https://www.twitch.tv/",
+            "https://www.tiktok.com/@perfil",
+            "https://evil.com/?url=youtube.com",
+            "https://soundcloud.com/discover",
+            "https://www.mixcloud.com/discover/popular",
+            "https://players.brightcove.net/1/a/index.html",
+            "https://play.vidyard.com.example.net/watch/example",
+            "https://vimeo.com/channels",
+            "https://hotmart.com/pt-BR/club/aula",
+        ] {
+            assert!(!standalone(url), "{url}");
+        }
+    }
+    #[test]
+    fn builds_playable_choices_without_drm() {
+        let meta = json!({"title":"Demo","formats":[
+            {"format_id":"v","ext":"mp4","vcodec":"avc1","height":1080,"protocol":"https","acodec":"none"},
+            {"format_id":"a","ext":"m4a","vcodec":"none","acodec":"mp4a","abr":128,"protocol":"https"},
+            {"format_id":"s","ext":"mp4","height":360,"protocol":"m3u8_native"},
+            {"format_id":"d","ext":"mp4","height":2160,"protocol":"https","has_drm":true},
+            {"format_id":"unknown","ext":"m4a","protocol":"https"},
+            {"format_id":"bad/invalid","ext":"mp4","height":2160,"protocol":"https"}
+        ]});
+        let input = canonical("https://example.test/v.m3u8", false).unwrap();
+        let items = formats(&meta, &input, 0);
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[0].format, "v+a");
+        assert_eq!(items[1].quality, "360p");
+        assert_eq!(items[2].kind, "audio");
+    }
+}

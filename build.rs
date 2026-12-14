@@ -1,0 +1,48 @@
+use std::{env, fs, io::Write, path::PathBuf};
+use zip::{ZipWriter, write::SimpleFileOptions};
+
+fn main() {
+    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    let mut zip = ZipWriter::new(fs::File::create(out.join("firefox.zip")).unwrap());
+    for name in [
+        "manifest.json",
+        "background.js",
+        "lesson.js",
+        "materials.js",
+        "scan.js",
+        "watch.js",
+        "icon.svg",
+        "acompanhar.html",
+        "acompanhar.js",
+    ] {
+        println!("cargo:rerun-if-changed=firefox/{name}");
+        let mut src = fs::read_to_string(format!("firefox/{name}")).unwrap();
+        if env::var_os("CARGO_FEATURE_PROBE").is_some() {
+            src = src.replace(
+                "br.download_everything.firefox",
+                "br.download_everything.test",
+            );
+            // Only the disposable integration build accepts our loopback lesson fixture.
+            src = src.replace(
+                "/* local lesson fixture */",
+                r#"|| (location.hostname === "127.0.0.1" && location.pathname === "/materiais")"#,
+            );
+            src = src.replace(
+                "/* local lesson URL */",
+                r#"|| (url.hostname === "127.0.0.1" && url.pathname === "/materiais")"#,
+            );
+        }
+        zip.start_file(name, SimpleFileOptions::default()).unwrap();
+        zip.write_all(src.as_bytes()).unwrap();
+    }
+    zip.finish().unwrap();
+    println!("cargo:rerun-if-changed=assets/icon.ico");
+    println!("cargo:rerun-if-changed=assets/app.manifest");
+    winresource::WindowsResource::new()
+        .set("ProductName", "Download Everything")
+        .set("FileDescription", "Download Everything")
+        .set_icon("assets/icon.ico")
+        .set_manifest_file("assets/app.manifest")
+        .compile()
+        .expect("Recursos do Windows");
+}

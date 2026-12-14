@@ -1,0 +1,524 @@
+use anyhow::{Result, bail, ensure};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use percent_encoding::percent_decode_str;
+use serde::{Deserialize, Serialize};
+use std::{collections::HashSet, path::Path};
+use url::Url;
+
+pub fn web_url(s: &str) -> Option<Url> {
+    if s.len() > 8192 || s.chars().any(char::is_control) {
+        return None;
+    }
+    let url = Url::parse(s).ok()?;
+    (matches!(url.scheme(), "http" | "https")
+        && url.has_host()
+        && url.username().is_empty()
+        && url.password().is_none())
+    .then_some(url)
+}
+
+pub fn normalize(input: &str) -> Result<String> {
+    let s = input.trim();
+    let url = if s.contains("://") {
+        web_url(s)
+    } else if !s.starts_with(['.', '/', '\\'])
+        && s.split('/')
+            .next()
+            .is_some_and(|h| h.contains('.') || h.starts_with("localhost"))
+    {
+        web_url(&format!("https://{s}"))
+    } else {
+        None
+    };
+    match url {
+        Some(url) => Ok(url.into()),
+        None => bail!("Cole um endereço http ou https válido, sem usuário ou senha."),
+    }
+}
+
+pub fn safe_name(input: &str) -> String {
+    let name: String = input
+        .chars()
+        .map(|c| match c {
+            c if c.is_control() => '_',
+            '/'
+            | '\\'
+            | ':'
+            | '*'
+            | '?'
+            | '"'
+            | '<'
+            | '>'
+            | '|'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2066}'..='\u{2069}' => '_',
+            c => c,
+        })
+        .collect();
+    let mut name = name.trim_matches([' ', '.']).to_owned();
+    if name.is_empty() {
+        return "arquivo".into();
+    }
+    let base = name
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim_end()
+        .to_ascii_uppercase();
+    if matches!(
+        base.as_str(),
+        "NUL" | "CON" | "AUX" | "PRN" | "CONIN$" | "CONOUT$"
+    ) || (base.starts_with("COM") || base.starts_with("LPT"))
+        && base.chars().count() == 4
+        && base.ends_with(|c: char| c.is_ascii_digit() || "¹²³".contains(c))
+    {
+        name.insert(0, '_');
+    }
+    if name.encode_utf16().count() > 130 {
+        let ext = name
+            .rsplit_once('.')
+            .map(|(_, e)| e)
+            .filter(|e| e.len() <= 15);
+        let mut len = 0;
+        let mut short: String = name
+            .chars()
+            .take_while(|c| {
+                len += c.len_utf16();
+                len <= 112
+            })
+            .collect();
+        if let Some(ext) = ext {
+            short.push('.');
+            short.push_str(ext);
+        }
+        return short.trim_end_matches([' ', '.']).to_owned();
+    }
+    name
+}
+
+pub fn extension(name: &str) -> String {
+    Path::new(name)
+        .extension()
+        .and_then(|s| s.to_str())
+        .filter(|s| s.len() <= 16 && s.chars().all(|c| c.is_ascii_alphanumeric()))
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+}
+
+pub fn kind(name: &str) -> &'static str {
+    match extension(name).as_str() {
+        "jpeg" | "jpg" | "png" | "apng" | "svg" | "webp" | "avif" | "gif" | "tiff" | "tif"
+        | "bmp" | "ico" | "jfif" | "heif" | "heic" | "jxl" | "raw" | "psd" | "ai" | "eps"
+        | "cdr" => "image",
+        "mp4" | "m4v" | "mkv" | "mov" | "webm" | "avi" | "flv" | "mpg" | "mpeg" | "ogv" | "3gp"
+        | "wmv" => "video",
+        "mp3" | "ogg" | "oga" | "m4a" | "aac" | "wav" | "flac" | "opus" | "weba" | "aiff"
+        | "wma" => "audio",
+        "pdf" | "doc" | "docx" | "xls" | "xlsx" | "csv" | "txt" | "md" | "odt" | "odp" | "ods"
+        | "rtf" | "epub" | "mobi" | "ppt" | "pptx" => "document",
+        "zip" | "7z" | "rar" | "bz2" | "xz" | "gz" | "tgz" | "zst" | "tar" | "iso" => "archive",
+        "srt" | "vtt" | "ttml" | "ass" | "ssa" | "sub" | "lrc" => "subtitle",
+        "woff" | "woff2" | "otf" | "ttf" | "ttc" | "eot" => "font",
+        "js" | "mjs" | "cjs" | "wasm" | "jsx" | "map" => "script",
+        "css" | "scss" | "less" => "style",
+        "xml" | "json" | "webmanifest" | "rss" | "yaml" | "yml" => "data",
+        "html" | "htm" | "xhtml" => "page",
+        _ => "other",
+    }
+}
+
+#[derive(Clone, Default, Serialize, Deserialize, Debug)]
+#[serde(default)]
+pub struct Media {
+    pub url: String,
+    pub name: String,
+    pub kind: String,
+    pub ext: String,
+    pub source: String,
+    pub material: bool,
+    pub button: bool,
+    #[serde(rename = "sizeLabel")]
+    pub size_label: String,
+    pub poster: String,
+    pub width: u32,
+    pub height: u32,
+    pub banner: bool,
+    pub label: String,
+    pub origin: String,
+    #[serde(skip_deserializing)]
+    pub local: bool,
+    #[serde(skip_deserializing)]
+    pub expanded: bool,
+    pub family: String,
+    pub section: String,
+    pub focus: bool,
+    pub original: bool,
+    // Only the native resolver may create a selectable external format.
+    #[serde(skip_deserializing)]
+    pub format: String,
+    #[serde(skip_deserializing)]
+    pub quality: String,
+    #[serde(skip_deserializing)]
+    pub bitrate: u32,
+    #[serde(skip)]
+    pub index: usize,
+}
+
+impl Media {
+    pub fn folder(&self) -> &'static str {
+        match self.kind.as_str() {
+            "image" if self.banner => "Banners",
+            "image" => "Imagens",
+            "video" => "Vídeos",
+            "audio" => "Áudios",
+            "document" => "Documentos",
+            "archive" => "Compactados",
+            "subtitle" => "Legendas",
+            "font" => "Fontes",
+            "style" => "Estilos",
+            "script" => "Scripts",
+            "data" => "Dados",
+            "page" => "Páginas",
+            _ => "Outros",
+        }
+    }
+}
+
+#[derive(Default, Deserialize, Serialize, Debug)]
+#[serde(default)]
+pub struct LessonPanel {
+    pub state: String,
+    pub expected: u16,
+}
+
+#[derive(Default, Deserialize, Serialize, Debug)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Scan {
+    pub url: String,
+    pub title: String,
+    pub scan_id: Option<String>,
+    pub items: Vec<Media>,
+    pub limited: bool,
+    pub blocked: u32,
+    pub streams: Vec<String>,
+    pub protected_media: bool,
+    pub hotmart: bool,
+    pub lesson_panel: Option<LessonPanel>,
+}
+
+pub fn embedded(url: &str) -> Option<(&'static str, Vec<u8>)> {
+    if url.len() > 1_200_000 {
+        return None;
+    }
+    let (spec, data) = url.strip_prefix("data:")?.split_once(',')?;
+    let ext = match spec.to_ascii_lowercase().strip_suffix(";base64")? {
+        "image/jpeg" => "jpg",
+        "image/png" => "png",
+        "image/gif" => "gif",
+        "image/webp" => "webp",
+        "image/avif" => "avif",
+        "image/svg+xml" => "svg",
+        "image/bmp" => "bmp",
+        "image/x-icon" => "ico",
+        "audio/mpeg" => "mp3",
+        "audio/ogg" => "ogg",
+        "audio/wav" => "wav",
+        "audio/mp4" => "m4a",
+        "video/mp4" => "mp4",
+        "video/webm" => "webm",
+        "font/woff" => "woff",
+        "font/woff2" => "woff2",
+        "font/ttf" => "ttf",
+        "font/otf" => "otf",
+        _ => return None,
+    };
+    let bytes = STANDARD.decode(data).ok()?;
+    (!bytes.is_empty()).then_some((ext, bytes))
+}
+
+impl Scan {
+    /// Merge only the delayed materials for this gallery. Native formats may
+    /// already have been inserted, so use Firefox's offset for remote actions.
+    pub fn append_materials(&mut self, mut delta: Scan, offset: usize) -> Result<bool> {
+        if self.scan_id.is_none()
+            || self.scan_id != delta.scan_id
+            || self.url != delta.url
+            || self.lesson_panel.is_none()
+            || delta.lesson_panel.is_none()
+        {
+            return Ok(false);
+        }
+        ensure!(
+            offset <= 4000 && delta.items.len() <= 250,
+            "Lista de materiais inválida."
+        );
+        delta.clean()?;
+        self.lesson_panel = delta.lesson_panel;
+        for mut item in delta.items {
+            if !item.material || item.index + offset >= 4000 {
+                continue;
+            }
+            item.index += offset;
+            if !item.button
+                && let Some(previous) = self
+                    .items
+                    .iter_mut()
+                    .find(|f| !f.local && f.url == item.url && f.format.is_empty())
+            {
+                *previous = item;
+            } else if self.items.len() < 4000
+                && !self
+                    .items
+                    .iter()
+                    .any(|f| !f.local && f.format.is_empty() && f.index == item.index)
+            {
+                self.items.push(item);
+            }
+        }
+        Ok(true)
+    }
+    pub fn direct(url: &str, proposed: &str) -> Result<Self> {
+        let parsed = web_url(url).ok_or_else(|| anyhow::anyhow!("Link de arquivo inválido."))?;
+        let raw = parsed
+            .path_segments()
+            .and_then(|mut a| a.next_back())
+            .unwrap_or_default();
+        let name = if proposed.is_empty() {
+            safe_name(&percent_decode_str(raw).decode_utf8_lossy())
+        } else {
+            safe_name(proposed)
+        };
+        let item = Media {
+            url: url.into(),
+            name: name.clone(),
+            source: "Arquivo direto".into(),
+            kind: kind(&name).into(),
+            ..Default::default()
+        };
+        Ok(Self {
+            url: url.into(),
+            title: name,
+            items: vec![item],
+            ..Default::default()
+        })
+    }
+
+    pub fn clean(&mut self) -> Result<()> {
+        ensure!(
+            web_url(&self.url).is_some(),
+            "Não consegui ler esta página. Tente pela extensão do Firefox."
+        );
+        self.title = self.title.chars().take(250).collect();
+        if self.scan_id.is_none() {
+            self.lesson_panel = None;
+        } else if let Some(panel) = self.lesson_panel.as_mut() {
+            panel.state = panel
+                .state
+                .chars()
+                .filter(char::is_ascii_alphabetic)
+                .take(20)
+                .collect();
+            panel.expected = panel.expected.min(999);
+        }
+        self.limited |= self.items.len() > 4000 || self.streams.len() > 20;
+        self.items.truncate(4000);
+        self.streams.truncate(20);
+        self.streams.retain(|url| web_url(url).is_some());
+        let mut seen = HashSet::new();
+        let mut index = 0;
+        self.items.retain_mut(|item| {
+            item.index = index;
+            index += 1;
+            item.material &= self.scan_id.is_some()
+                && matches!(
+                    kind(&item.name),
+                    "document" | "audio" | "archive" | "subtitle"
+                );
+            if item.button {
+                if !item.material || !item.url.is_empty() {
+                    return false;
+                }
+                // An official site action can only be sent back to the original
+                // Firefox scan by index. It has no URL for the Windows backend.
+                item.kind = kind(&item.name).into();
+                item.poster.clear();
+            } else if let Some(mut url) = web_url(&item.url) {
+                url.set_fragment(None);
+                item.url = url.into();
+            } else if let Some((ext, _)) = embedded(&item.url) {
+                item.name = format!("incorporado-{index}.{ext}");
+                item.kind = kind(&item.name).into();
+            } else {
+                return false;
+            }
+            if !item.button && !seen.insert(item.url.clone()) {
+                return false;
+            }
+            if !item.material
+                || item.size_label.len() > 24
+                || !item
+                    .size_label
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || b" .,bBkKmMgGtTiI".contains(&b))
+            {
+                item.size_label.clear();
+            }
+            item.name = safe_name(&item.name);
+            if !matches!(
+                item.kind.as_str(),
+                "image"
+                    | "video"
+                    | "audio"
+                    | "document"
+                    | "archive"
+                    | "other"
+                    | "subtitle"
+                    | "font"
+                    | "script"
+                    | "style"
+                    | "data"
+                    | "page"
+            ) {
+                item.kind = kind(&item.name).into();
+            }
+            if web_url(&item.poster).is_none() {
+                item.poster.clear();
+            }
+            if extension(&item.name).is_empty()
+                && !item.ext.is_empty()
+                && item.ext.len() <= 16
+                && item.ext.chars().all(|c| c.is_ascii_alphanumeric())
+            {
+                item.name = safe_name(&format!("{}.{}", item.name, item.ext));
+            }
+            if web_url(&item.origin).is_none() || item.kind != "image" {
+                item.origin.clear();
+            }
+            item.ext = extension(&item.name);
+            item.family = item
+                .family
+                .chars()
+                .filter(|c| c.is_ascii_digit() || *c == '-')
+                .take(32)
+                .collect();
+            item.label = item
+                .label
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(150)
+                .collect();
+            if !matches!(item.section.as_str(), "icon" | "thumb") {
+                item.section.clear();
+            }
+            item.width = item.width.min(200000);
+            item.height = item.height.min(200000);
+            item.source = item.source.chars().take(48).collect();
+            item.banner &= item.kind == "image";
+            true
+        });
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn delayed_materials_preserve_remote_indices_and_ignore_stale_scans() {
+        let mut initial: Scan = serde_json::from_value(serde_json::json!({
+            "url":"https://hotmart.com/lesson", "scanId":"lesson-a",
+            "items":[{"url":"https://files.example/one.jpg"}, {"url":"file:///ignored"}],
+            "lessonPanel":{"state":"searching"}
+        }))
+        .unwrap();
+        initial.clean().unwrap();
+        let update = |id: &str| {
+            serde_json::from_value(serde_json::json!({
+            "url":"https://hotmart.com/lesson","scanId":id,"lessonPanel":{"state":"opened","expected":2},
+            "items":[{"url":"file:///ignored"}, {"name":"Lesson.pdf","material":true,"button":true},
+                {"name":"Audio.mp3","material":true,"url":"https://example.org/attachment"}]
+        })).unwrap()
+        };
+        assert!(!initial.append_materials(update("lesson-b"), 2).unwrap());
+        assert_eq!(initial.items.len(), 1);
+        assert!(initial.append_materials(update("lesson-a"), 2).unwrap());
+        assert_eq!(
+            initial.items.iter().map(|f| f.index).collect::<Vec<_>>(),
+            vec![0, 3, 4]
+        );
+        assert_eq!(initial.items[1].kind, "document");
+        assert_eq!(initial.items[2].kind, "audio");
+        assert!(initial.append_materials(update("lesson-a"), 2).unwrap());
+        assert_eq!(initial.items.len(), 3);
+    }
+    #[test]
+    fn checks_http_and_redacts_credentials() {
+        for s in [
+            "file:///C:/hello",
+            "javascript:alert(1)",
+            "data:text/plain,hi",
+            "https://u:p@localhost/",
+            r"C:\teste",
+        ] {
+            assert!(normalize(s).is_err(), "{s}");
+        }
+        assert_eq!(
+            normalize("example.org/site").unwrap(),
+            "https://example.org/site"
+        );
+    }
+    #[test]
+    fn windows_names_cannot_escape() {
+        assert_eq!(safe_name(r"../x\y:s.exe."), "_x_y_s.exe");
+        assert_eq!(safe_name("CON.txt"), "_CON.txt");
+        assert_eq!(safe_name(" LPT1.abc"), "_LPT1.abc");
+        assert!(safe_name(&("🌊".repeat(300) + ".png")).ends_with(".png"));
+        assert_eq!(safe_name("..."), "arquivo");
+    }
+    #[test]
+    fn preserves_browser_indices() {
+        let mut s = Scan {
+            url: "https://site.test/".into(),
+            ..Default::default()
+        };
+        for url in [
+            "javascript:true",
+            "https://site.test/a?x=1#abc",
+            "https://site.test/a?x=1",
+            "https://site.test/a?x=2",
+        ] {
+            s.items.push(Media {
+                url: url.into(),
+                ..Default::default()
+            });
+        }
+        s.clean().unwrap();
+        assert_eq!(s.items.iter().map(|i| i.index).collect::<Vec<_>>(), [1, 3]);
+    }
+    #[test]
+    fn lesson_buttons_require_firefox_and_keep_independent_indices() {
+        let mut s: Scan = serde_json::from_value(serde_json::json!({
+        "url":"https://hotmart.com/aula","scanId":"capture",
+        "items":[
+          {"url":"","material":true,"button":true,"name":"Parte 1?.pdf","sizeLabel":"885.10 KB"},
+          {"url":"javascript:1","name":"nada.pdf"},
+          {"url":"","material":true,"button":true,"name":"Parte 2.pdf"},
+          {"url":"","material":true,"button":true,"name":"Audio.mp3"},
+          {"url":"","material":false,"button":true,"name":"falso.pdf"},
+          {"url":"","material":true,"button":true,"name":"programa.exe"},
+          {"url":"data:audio/mpeg;base64,YQ==","material":true,"button":true,"name":"no.mp3"}
+        ]}))
+        .unwrap();
+        s.clean().unwrap();
+        assert_eq!(
+            s.items.iter().map(|i| i.index).collect::<Vec<_>>(),
+            [0, 2, 3]
+        );
+        assert_eq!(s.items[0].kind, "document");
+        assert_eq!(s.items[0].size_label, "885.10 KB");
+        assert_eq!(s.items[2].kind, "audio");
+        s.scan_id = None;
+        s.clean().unwrap();
+        assert!(s.items.is_empty());
+    }
+}

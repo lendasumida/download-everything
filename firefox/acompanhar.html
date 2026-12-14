@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Acompanhar aba · Download Everything</title>
+  <link rel="icon" href="icon.svg">
+  <script src="acompanhar.js" defer></script>
+  <style>
+    *{box-sizing:border-box}:root{color-scheme:light dark;--ink:#11171d;--dim:#4c5d69;--bg:#f2f6f9;--rule:#ccd9df}
+    @media(prefers-color-scheme:dark){:root{--ink:#f5f7f8;--dim:#b0bfc8;--bg:#151c21;--rule:#35464f}}
+    body{margin:0;min-height:100vh;display:grid;place-items:center;font:16px/1.55 "Segoe UI",sans-serif;background:var(--bg);color:var(--ink)}
+    main{margin:24px;max-width:550px}header{padding-bottom:14px;border-bottom:1px solid var(--rule)}
+    header{display:flex;gap:14px;align-items:center;font-weight:650}h1{margin:24px 0 0;font-size:27px;letter-spacing:-.6px}
+    p,small{color:var(--dim)}button{font:600 15px "Segoe UI",sans-serif;padding:12px 18px;background:#ce3b08;color:white;border:none;border-radius:6px;cursor:pointer}
+    button:hover{background:#b83105}button:disabled{opacity:.65}small{display:block;margin-top:16px}
+  </style>
+</head>
+<body>
+  <main>
+    <header><img width="42" src="icon.svg" alt="">Download Everything</header>
+    <h1>Acompanhar a aba ativa</h1>
+    <p>Enquanto a opção estiver ativa, a extensão identifica arquivos e players nos quadros da aba ativa e nas respostas da rede. A galeria é enviada ao app neste PC e atualizada quando a página muda. Prévias e qualidades de vídeo são consultadas nos sites de origem.</p>
+    <p>Na Hotmart, a extensão abre Materiais uma vez por aula quando encontra essa aba. Você escolhe o que baixar. Janelas privativas ficam de fora.</p>
+    <p>Essa opção pede acesso aos sites que você visitar. A leitura automática para ao fechar o app, analisar um link manualmente, buscar mais, abrir uma prévia ou marcar um arquivo.</p>
+    <button id="enable">Ativar nesta sessão</button>
+    <p id="status" role="status"></p>
+    <small>Se preferir analisar só uma página de cada vez, feche esta aba e use Alt + Shift + D na página desejada.</small>
+  </main>
+</body>
+</html>
