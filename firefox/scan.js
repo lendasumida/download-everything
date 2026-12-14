@@ -34,7 +34,18 @@
     const ext=mimeExt[mime] || (/^(?:audio|video|image|font)\//.test(mime) ? mime.split("/")[1] : "");
     return byExt.has(ext) || ["m3u8","mpd"].includes(ext) ? ext : "";
   }
-  const materials = typeof browser!=="undefined" && browser.runtime?.id ? globalThis.__deMaterials : null;
+  const extension=typeof browser!=="undefined" && !!browser.runtime?.id;
+  const materials = extension ? globalThis.__deMaterials : null;
+  // A content script's isolated world lives for one document. An SPA route
+  // change also starts a new scope, including a new resource timing cutoff.
+  let scope;
+  if (extension) {
+    scope=globalThis.__deDocument;
+    if (!scope || scope.url!==location.href) {
+      scope=globalThis.__deDocument={id:crypto.randomUUID(),url:location.href,since:scope?performance.now():0,
+        ids:new WeakMap(),serial:0,encrypted:new WeakSet()};
+    }
+  }
   materials?.begin();
   const list = new Map(), streams = new Set(), blocked = new Set(), seen = new Set();
   // A player is an observation, never a synthetic download. Keep its sources
@@ -43,12 +54,13 @@
   function observePlayer(el,base,frame,values) {
     const playing=!frame && el.paused===false && !el.ended && el.readyState>=2;
     const temporary=!frame && (!!el.srcObject || values.some(v=>/^(blob:|mediasource:)/i.test(v)));
-    const protectedPlayer=!frame && !!el.mediaKeys;
+    const protectedPlayer=!frame && (!!el.mediaKeys || scope?.encrypted.has(el)===true);
     if (!frame && !protectedPlayer && !temporary && !playing && !values.some(Boolean) &&
         !el.querySelector("source[src]") && !el.getAttribute("poster")) return;
     const sources=[...new Set(values.map(v=>absolute(v,base)).filter(Boolean))];
     if (players.length>=32) {limited=true;return;}
-    const p={id:"p"+(players.length+1),frameId:0,access:frame?"partial":"full",
+    if (scope && !scope.ids.has(el)) scope.ids.set(el,"p"+(++scope.serial));
+    const p={id:scope?.ids.get(el)||"p"+(players.length+1),frameId:0,access:frame?"partial":"full",
       title:(el.getAttribute("title")||el.getAttribute("aria-label")||"").trim().slice(0,130),
       playing,temporary,protection:protectedPlayer?"indicated":"none",sources};
     playerFor.set(el,p);
@@ -473,11 +485,11 @@
           const href=absolute(attr("src"),base), supported=player(href,base);
           if (!supported) add(href,base,"","Quadro");
           const before=players.length;
-          try {if (el.contentDocument) walk(el.contentDocument,el.contentWindow);} catch { /* Cross-origin frame */ }
+          try {if (!extension && el.contentDocument) walk(el.contentDocument,el.contentWindow);} catch { /* Cross-origin frame */ }
           if (!href) break;
           const host=new URL(href).hostname;
           const lesson=/(^|\.)(?:player\.hotmart\.com(?:\.br)?|hotmartplayer\.com|hotmart\.video)$/.test(host);
-          const known=lesson || (supported && !/(^|\.)(?:soundcloud|mixcloud)\.com$/.test(host));
+          const known=lesson /* local video fixture */ || (supported && !/(^|\.)(?:soundcloud|mixcloud)\.com$/.test(host));
           if (known && before===players.length) observePlayer(el,base,true,[href]);
           else if (known && players.length===before+1) players[before].sources.push(href);
           break;
@@ -522,7 +534,7 @@
     if (node===doc) {
       if (google) googleImages(doc);
       for (const entry of win.performance.getEntriesByType("resource")) {
-        if (entry.responseStatus>=400) continue;
+        if (entry.responseStatus>=400 || (scope && entry.startTime<scope.since)) continue;
         const hint=({img:"image",image:"image",video:"video",audio:"audio",script:"script",track:"subtitle"})[entry.initiatorType];
         add(entry.name,base,hint,"Carregado",{ext:declared(entry.contentType)});
       }
@@ -549,6 +561,6 @@
       if (!item.section && !item.original && (item.source==="Miniatura" || (youtube && /ytimg\.com|ggpht\.com/.test(item.url)))) item.section="thumb";
     }
   }
-  return {title:document.title.slice(0,250),url:location.href.slice(0,8192),items,limited,
+  return {documentKey:scope?.id,title:document.title.slice(0,250),url:location.href.slice(0,8192),items,limited,
     blocked:blocked.size,protectedMedia,hotmart,players,streams:[...streams]};
 })();

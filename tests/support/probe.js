@@ -295,6 +295,33 @@ async function runProbe(url,phase) {
       await check("Vídeo público baixado na qualidade escolhida",()=>jobs.some(j=>j.state==="done"&&j.name.includes("144p")&&j.name.endsWith(".mp4")),115000);
       await shot("11-videos");
       log("MEDIA_OK");
+    } else if(phase==="playback"){
+      bridge.addEventListener("message",({data})=>{if(data.type==="error") log("ERRO "+data.message);});
+      await check("Canal nativo com o Firefox",()=>settings.connected,32000);
+      await check("Player em reprodução antes do atalho",()=>results?.browser && results.players.some(p=>p.playing && p.temporary),22000);
+      await check("Quadro sem permissão identificado",()=>results.players.some(p=>p.access==="partial"),1200);
+      click("[data-group=document] .select input");
+      await check("PDF selecionado",()=>chosen.size===1,1200);
+      click("#observePlayback");
+      log("NEGAR_QUADRO");
+      await check("Recusa mantém os anexos e o controle da aba",()=>results.playback==="denied" && chosen.size===1 && !settings.following,15000);
+      click("#observePlayback");
+      log("PERMITIR_QUADRO");
+      await check("Somente a aba autorizada",()=>results.playback==="watching" && !settings.following,16000);
+      await check("Vídeo de outro domínio associado sem duplicar",()=>results.items.some(f=>f.url.endsWith("/aula.mp4")&&f.playerId)
+        && results.players.length===2 && $("count-video").textContent==="2" && results.revision>0,8000);
+      await check("Resumo conta o vídeo direto e o observado",()=>$("summary").textContent.includes("2 vídeos detectados"),600);
+      await shot("34-observando");
+      log("NOVO_PLAYER");
+      await check("Player tardio aparece sem perder a seleção",()=>results.items.some(f=>f.url.endsWith("/tardio.mp4")) &&
+        chosen.size===1 && results.items[[...chosen][0]].name==="roteiro.pdf",10000);
+      const revision=results.revision;
+      log("NAVEGAR_AULA");
+      await check("Outra aula encerra a leitura",()=>results.playback==="changed",8000);
+      await delay(1450);
+      await check("Descartados sinais atrasados da aula anterior",()=>results.revision===revision &&
+        !results.items.some(f=>f.url.endsWith("/outra.pdf")) && !results.protectedMedia && !settings.following,500);
+      log("PLAYBACK_OK");
     } else if(phase==="radix"){
       await check("Canal nativo com o Firefox",()=>settings.connected,32000);
       await check("Aba analisada pelo atalho no Radix",()=>results?.browser && results.url.endsWith("?radix"),24000);

@@ -449,7 +449,28 @@ function showLessonStatus() {
   $("lessonMessage").textContent=amount>0 ? "Encontrei "+amount+" de "+count(expected)+" em Materiais." :
     hints[state] || "O Firefox não conseguiu verificar a seção Materiais desta aula.";
 }
+$("observePlayback").onclick=()=>send("observePlayback",{
+  active:!["watching","permission"].includes(results.playback),selectionId:results.selectionId
+});
+function playbackControl() {
+  const button=$("observePlayback"),state=results.playback;
+  button.hidden=!results.browser || !settings.connected || settings.following || settings.version!==settings.firefoxVersion;
+  const active=state==="watching" || state==="permission";
+  const title=active?"Parar detecção":"Detectar ao reproduzir";
+  button.setAttribute("aria-pressed",String(active));
+  button.setAttribute("aria-label",title);
+  button.title=active?title:"Observar só esta aba por 20 segundos";
+  button.replaceChildren(icon(active?"square":"video"),el("span","",title));
+  return ({
+    watching:"Observando esta aba por até 20 segundos. Dê play no Firefox se o vídeo estiver pausado.",
+    permission:"Confirme no Firefox o acesso ao site do player.",
+    changed:"A aba ou a aula mudou. Use Alt + Shift + D para analisar a página atual.",
+    denied:"O acesso ao player não foi autorizado. Os arquivos já encontrados continuam disponíveis.",
+    finished:"Leitura da reprodução concluída."
+  })[state];
+}
 function showMediaStatus() {
+  const playbackMessage=playbackControl();
   showLessonStatus();
   const {browser,hotmart,protectedMedia,blocked,items,searching,videoMessage}=results;
   const unavailable=hotmart && !items.some(i=>i.kind==="video") && !(browser && results.players?.length);
@@ -465,6 +486,7 @@ function showMediaStatus() {
     else if (blocked) message="Hotmart · Acompanhando a aba. O player usa um endereço temporário e nenhum arquivo de vídeo foi identificado.";
     else message="Hotmart · Acompanhando a aba. Nenhum vídeo direto encontrado até agora. Se a aula estiver pausada, inicie a reprodução.";
   }
+  if (playbackMessage && !protectedMedia && (!searching || results.playback==="permission")) message=playbackMessage;
   $("mediaStatus").hidden=!message;
   $("mediaStatus").classList.toggle("protected",!!protectedMedia);
   $("mediaStatusText").textContent=message || "";
@@ -482,7 +504,8 @@ function describeResults() {
   $("host").textContent = title?.trim() || domain;
   $("host").title = [title,domain].filter(Boolean).join(" · ");
   const pending=unresolved().length;
-  const summary=pending ? (pending===1?"1 vídeo detectado":pending+" vídeos detectados")+" · "+
+  const detected=pending+families.filter(g=>g.section==="video").length;
+  const summary=pending ? (detected===1?"1 vídeo detectado":detected+" vídeos detectados")+" · "+
     count(families.length)+(families.length===1?" disponível":" disponíveis") : count(families.length);
   const notes = [summary,items.length>families.length ? items.length+" versões" : "",
     browser ? "Aba do Firefox" : "Link manual"];
@@ -502,6 +525,10 @@ function describeResults() {
   }
 }
 function setResults(msg) {
+  if (msg?.previousSelection) {
+    if (msg.previousSelection!==results?.selectionId || msg.revision<=(results.revision||0)) return;
+    msg.playback=results.playback;
+  }
   lessonBusy(false);
   const same=msg?.automatic && msg.url===results?.url;
   const keepQueue=msg?.automatic && page==="downloads";
@@ -1239,6 +1266,9 @@ bridge.addEventListener("message", ({data}) => {
     case "settings": configure(data); break;
     case "loading": loading(data.active); break;
     case "gallery": setResults(data); break;
+    case "playbackStatus":
+      if (results?.selectionId===data.selectionId) {results.playback=data.state;showMediaStatus();}
+      break;
     case "lateMaterials":
       if (results?.selectionId===data.selectionId) {
         results.lessonPanel=data.lessonPanel;

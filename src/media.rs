@@ -138,7 +138,7 @@ pub struct Media {
     #[serde(rename = "playerId", skip_serializing_if = "String::is_empty")]
     pub player_id: String,
     #[serde(rename = "frameId", skip_serializing)]
-    pub frame_id: u32,
+    pub frame_id: u64,
     pub material: bool,
     pub button: bool,
     #[serde(rename = "sizeLabel")]
@@ -199,7 +199,7 @@ pub struct LessonPanel {
 #[serde(default, rename_all = "camelCase")]
 pub struct PlayerObservation {
     pub id: String,
-    pub frame_id: u32,
+    pub frame_id: u64,
     pub access: String,
     pub title: String,
     pub playing: bool,
@@ -215,6 +215,7 @@ pub struct Scan {
     pub url: String,
     pub title: String,
     pub scan_id: Option<String>,
+    pub revision: u32,
     pub items: Vec<Media>,
     pub limited: bool,
     pub blocked: u32,
@@ -256,6 +257,12 @@ pub fn embedded(url: &str) -> Option<(&'static str, Vec<u8>)> {
 }
 
 impl Scan {
+    pub fn accepts_update(&self, next: &Scan) -> bool {
+        self.scan_id.is_some()
+            && self.scan_id == next.scan_id
+            && self.url == next.url
+            && next.revision > self.revision
+    }
     /// Merge only the delayed materials for this gallery. Native formats may
     /// already have been inserted, so use Firefox's offset for remote actions.
     pub fn append_materials(&mut self, mut delta: Scan, offset: usize) -> Result<bool> {
@@ -472,6 +479,36 @@ impl Scan {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn playback_preserves_large_firefox_frame_ids() {
+        let payload = serde_json::json!({"url":"https://lesson.test/", "players":[{"id":"p1","frameId":12884901889_u64,"protection":"none","access":"full"}],
+            "items":[{"url":"https://cdn.test/a.mp4","frameId":12884901889_u64,"playerId":"p1","kind":"video"}]});
+        let mut scan: Scan = serde_json::from_value(payload).unwrap();
+        scan.clean().unwrap();
+        assert_eq!(scan.items[0].frame_id, 12884901889_u64);
+        assert_eq!(scan.items[0].frame_id, scan.players[0].frame_id);
+    }
+
+    #[test]
+    fn playback_requires_same_scan_page_and_newer_revision() {
+        let scan = |id: &str, page: &str, n: u32| Scan {
+            scan_id: Some(id.to_owned()),
+            url: page.to_owned(),
+            revision: n,
+            ..Default::default()
+        };
+        let old = scan("one", "https://lesson.test/1", 2);
+        assert!(old.accepts_update(&scan("one", "https://lesson.test/1", 3)));
+        assert!(!old.accepts_update(&scan("one", "https://lesson.test/1", 2)));
+        assert!(!old.accepts_update(&scan("one", "https://lesson.test/1", 1)));
+        assert!(!old.accepts_update(&scan("two", "https://lesson.test/1", 3)));
+        assert!(!old.accepts_update(&scan("one", "https://lesson.test/2", 3)));
+        assert!(!Scan::default().accepts_update(&Scan {
+            revision: 1,
+            ..Default::default()
+        }));
+    }
+
     #[test]
     fn delayed_materials_preserve_remote_indices_and_ignore_stale_scans() {
         let mut initial: Scan = serde_json::from_value(serde_json::json!({

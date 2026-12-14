@@ -11,6 +11,7 @@ let currentScan;
 let sourceTab;
 let connected = false;
 let following = false;
+const followGrants=new Set();
 let followTimer;
 let generation = 0;
 const origins = ["http://*/*", "https://*/*"];
@@ -21,15 +22,17 @@ function trackTab(id) {
   if (watched !== id && watched >= 0) browser.tabs.sendMessage(watched,{type:"unwatch"}).catch(()=>{});
   watched=id;
   responses.clear();
+  documents.clear();
   clearTimeout(dirtyTimer);
   dirtyTimer=null;
 }
 function changed(id) {
-  if (dirtyTimer || !following || watched!==id) return;
+  if (dirtyTimer || !watching() || watched!==id) return;
   dirtyTimer=setTimeout(()=>{
     dirtyTimer=null;
     if (following && watched===id) schedule();
-  },950);
+    else if (playback?.state==="watching" && playback.tab===id) refreshPlayback(playback);
+  },following?500:250);
 }
 const mimeTypes = {
   "application/pdf":["document","pdf"], "application/zip":["archive","zip"],
@@ -40,8 +43,12 @@ const mimeTypes = {
   "application/font-woff":["font","woff"], "application/ttml+xml":["subtitle","ttml"]
 };
 function observe(r) {
-  if (!following || !connected || r.incognito || r.tabId!==watched || r.method!=="GET" ||
-    ![200,206].includes(r.statusCode) || r.url.length>8192 || responses.size>=900 || responses.has(r.url)) return;
+  const frameId=r.frameId??0, doc=documents.get(frameId);
+  if (!doc || doc.id && r.documentId && doc.id!==r.documentId ||
+      r.documentUrl && r.documentUrl.split("#")[0]!==doc.url.split("#")[0]) return;
+  const key=frameId+"|"+r.url;
+  if (!watching() || !connected || r.incognito || r.tabId!==watched || r.method!=="GET" ||
+    ![200,206].includes(r.statusCode) || r.url.length>8192 || responses.size>=900 || responses.has(key)) return;
   // Only retain file metadata. Neither full headers nor request bodies cross the native bridge.
   const header=name=>r.responseHeaders?.find(h=>h.name.toLowerCase()===name)?.value||"";
   const type=header("content-type").split(";")[0].trim().toLowerCase();
@@ -61,7 +68,7 @@ function observe(r) {
     if (!/^[a-z0-9]{1,8}$/.test(ext)) ext="";
   }
   if (!kind && !stream && !attachment && !/^attachment/i.test(disposition)) return;
-  responses.set(r.url,{url:r.url,kind,ext,attachment:attachment.slice(0,200),stream});
+  responses.set(key,{url:r.url,kind,ext,attachment:attachment.slice(0,200),stream,frameId,documentKey:doc.key});
   if (stream || kind==="video" || kind==="audio" || attachment || r.type==="xmlhttprequest") changed(r.tabId);
 }
 browser.webRequest.onResponseStarted.addListener(observe,{urls:origins},["responseHeaders"]);
@@ -112,14 +119,15 @@ async function requestMaterial(tabId,entry) {
   throw new Error("A aula ou o botão mudou. Abra Materiais na aba original do Firefox e pressione Alt + Shift + D novamente.");
 }
 
-function stopFollowing(remove = true) {
-  const wasEnabled = following;
+function stopFollowing() {
+  if (!following) return;
   following = false;
   trackTab(-1);
   generation++;
   clearTimeout(followTimer);
   if (connected && port) port.postMessage({type: "follow", active: false});
-  if (wasEnabled && remove) browser.permissions.remove({origins}).catch(() => {});
+  if (followGrants.size) browser.permissions.remove({origins:[...followGrants]}).catch(()=>{});
+  followGrants.clear();
 }
 
 function schedule() {
@@ -136,14 +144,25 @@ function schedule() {
 }
 
 browser.runtime.onMessage.addListener((msg, sender) => {
+  if (fromDialog(sender,playback)) {
+    if (msg.type==="playbackOrigins") return Promise.resolve(playback.origins);
+    if (msg.type==="playbackDecision") return handlePermission(playback,msg.ok===true);
+  }
   if (msg.type==="changed" && sender.tab) {
-    const ok=following && watched===sender.tab.id && sender.tab.active;
+    const doc=documents.get(sender.frameId||0);
+    const ok=watching() && watched===sender.tab.id && sender.tab.active && doc?.key===msg.documentKey;
+    if (ok && playback && !sender.frameId && msg.url!==playback.url) {
+      stopPlayback("changed");
+      return Promise.resolve(false);
+    }
     if (ok) changed(watched);
     return Promise.resolve(ok);
   }
   if (msg.type !== "follow" || sender.url !== browser.runtime.getURL("acompanhar.html")) return;
   return browser.permissions.contains({origins}).then(ok => {
     if (!ok) throw new Error("Permissão ausente");
+    stopPlayback();
+    for (const origin of origins) if (msg.added?.includes(origin)) followGrants.add(origin);
     following = true;
     send({type: "follow", active: true}, !connected);
     schedule();
@@ -151,12 +170,22 @@ browser.runtime.onMessage.addListener((msg, sender) => {
   });
 });
 browser.permissions.onRemoved.addListener(change => {
-  if (following && change.origins?.length) stopFollowing(false);
+  if (playback && change.origins?.length) stopPlayback("denied");
+  if (following && change.origins?.length) browser.permissions.contains({origins}).then(ok=>{if (!ok && following) stopFollowing();});
+});
+browser.tabs.onRemoved.addListener(id=>{
+  if (playback?.dialog===id) stopPlayback("denied");
+  if (playback?.tab===id) stopPlayback("changed");
+  if (watched===id) trackTab(-1);
+  if (sourceTab===id) {currentScan=null; sourceTab=undefined;}
 });
 browser.tabs.onActivated.addListener(({tabId})=>{
+  if (playback && tabId!==playback.tab &&
+      !(playback.state==="permission" && (playback.dialog===undefined || tabId===playback.dialog))) stopPlayback("changed");
   if (following) {trackTab(tabId); schedule();}
 });
 browser.tabs.onUpdated.addListener((_id, change, tab) => {
+  if (playback?.tab===tab.id && (change.status==="loading" || change.url && change.url!==playback.url)) stopPlayback("changed");
   if (following && tab.active && (change.status==="loading" || change.url)) trackTab(tab.id);
   if (following && tab.active && (change.status === "complete" || change.url)) schedule();
 });
@@ -185,12 +214,19 @@ function connect() {
         if (following) schedule();
         return;
       }
+      if (msg.cmd==="observePlayback") {
+        if (msg.active) await requestPlayback(msg.scanId).catch(e=>{stopPlayback("changed");throw e;});
+        else if (playback?.scanId===msg.scanId) stopPlayback();
+        return;
+      }
       if (msg.cmd === "follow") {
+        if (msg.active) stopPlayback();
         if (msg.active) await browser.runtime.openOptionsPage();
         else stopFollowing();
         return;
       }
       if (msg.cmd === "off") {
+        stopPlayback();
         connected = false;
         stopFollowing();
         link.disconnect();
@@ -220,7 +256,7 @@ function connect() {
       if (msg.cmd === "download") {
         const scan = currentScan;
         const tabId = sourceTab;
-        if (!scan || scan.scanId !== msg.scanId || !Array.isArray(msg.indexes)) {
+        if (!scan || scan.scanId !== msg.scanId || (scan.revision||0)!==(msg.revision||0) || !Array.isArray(msg.indexes)) {
           throw new Error("Analise a aba novamente para baixar este arquivo.");
         }
         // Keep the browser's own session, filename handling and safety checks.
@@ -251,7 +287,7 @@ function connect() {
       else if (msg.cmd === "show") await browser.downloads.show(id);
       await refresh(id);
     } catch (e) {
-      if (link === port) link.postMessage({type: "error", message: String(e.message).slice(0, 320)});
+      if (link === port) link.postMessage({type: "error", playback:msg.cmd==="observePlayback",message: String(e.message).slice(0, 320)});
     }
   });
   link.onDisconnect.addListener(() => {
@@ -259,6 +295,7 @@ function connect() {
     port = null;
     const wasConnected = connected;
     connected = false;
+    stopPlayback();
     stopFollowing();
     currentScan = null;
     sourceTab = undefined;
@@ -313,10 +350,10 @@ async function finishLesson(tabId,scan,task) {
 
 async function analyze(tab, automatic = false) {
   if (tab.incognito) return;
+  if (!automatic) stopPlayback();
   const token = ++generation;
   badge("…", "Analisando a página");
   try {
-    const target={tabId:tab.id,allFrames:following};
     let lessonPanel, panelTask;
     const page=tab.url || (await browser.tabs.get(tab.id)).url;
     if (lessonPage(page)) {
@@ -330,13 +367,7 @@ async function analyze(tab, automatic = false) {
         return lessonPanel;
       });
     }
-    if (following && watched===tab.id) {
-      await browser.scripting.executeScript({target,files:["watch.js"]});
-      if (responses.size) await browser.scripting.executeScript({
-        target:{tabId:tab.id},func:entries=>{ globalThis.__deResponseTypes=entries; },args:[Array.from(responses.values())]
-      });
-    }
-    const frames=await browser.scripting.executeScript({target,files:["materials.js","scan.js"]});
+    const frames=await inspectFrames(tab.id,following && watched===tab.id);
     if (token !== generation || (automatic && (!following || !connected || watched!==tab.id))) return;
     const content=collect(frames);
     if (lessonPage(content.url)) {
@@ -345,12 +376,7 @@ async function analyze(tab, automatic = false) {
           currentScan.lessonPanel && currentScan.items.some(i=>i.material)===content.items.some(i=>i.material))
         content.lessonPanel=currentScan.lessonPanel;
     }
-    if (!automatic || sourceTab!==tab.id || currentScan?.url!==content.url || currentScan?.title!==content.title ||
-        JSON.stringify(currentScan.lessonPanel)!==JSON.stringify(content.lessonPanel) ||
-        currentScan.blocked!==content.blocked || currentScan.hotmart!==content.hotmart ||
-        JSON.stringify(currentScan.players)!==JSON.stringify(content.players) ||
-        currentScan.protectedMedia!==content.protectedMedia || JSON.stringify(currentScan.streams)!==JSON.stringify(content.streams) ||
-        JSON.stringify(currentScan.items)!==JSON.stringify(content.items)) {
+    if (!automatic || sourceTab!==tab.id || different(content)) {
       currentScan = {...content, scanId: crypto.randomUUID(), type: "scan", automatic};
       sourceTab=tab.id;
       send(currentScan, !automatic);

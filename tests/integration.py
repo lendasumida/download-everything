@@ -119,6 +119,16 @@ class Handler(BaseHTTPRequestHandler):
         elif path=="/fixture.js":
             data,kind=(ROOT/".tools/radix-test/fixture.js").read_bytes(),"text/javascript; charset=utf-8"
         elif path=="/materiais": data,kind=LESSON,"text/html; charset=utf-8"
+        elif path=="/playback":
+            data,kind=("""<!doctype html><meta charset="utf-8"><title>Teste de reprodução</title>
+            <a href="/roteiro.pdf">Material</a><video title="Primeiro" muted autoplay></video>
+            <iframe src="http://localhost:PORT/quadro-video"></iframe>
+            <script>const v=document.querySelector('video'),c=document.createElement('canvas');
+              c.width=320;c.height=180;v.srcObject=c.captureStream(10);
+              setInterval(()=>{c.getContext('2d').fillRect(0,0,100,60)},100);v.play()</script>"""
+            .replace("PORT",str(self.server.server_port)).encode()),"text/html; charset=utf-8"
+        elif path=="/quadro-video":
+            data,kind=b'<title>Quadro</title><video preload="none" title="Outro site" src="/aula.mp4"></video>',"text/html"
         elif path=="/player":
             data,kind=b'<html><body><a download href="/quadro.epub">Livro</a></body></html>',"text/html"
         elif path=="/manifest.mpd" or (name.startswith(("chunk-stream","init-stream")) and name.endswith(".m4s")):
@@ -235,7 +245,25 @@ def panels():
         scripts="\n".join((ROOT/"firefox"/script).read_text("utf-8") for script in ("materials.js","lesson.js"))
         check_panels(browser, BASE, scripts)
 
-def firefox(materials=False, retry=False, radix=False):
+def permission_dialog(browser, ok):
+    """Only the add-on in this disposable Firefox profile, on loopback fixtures."""
+    from selenium.webdriver.support.ui import WebDriverWait
+    home=browser.current_window_handle
+    WebDriverWait(browser,10).until(lambda b:len(b.window_handles)>1)
+    browser.switch_to.window(next(w for w in browser.window_handles if w!=home))
+    button=WebDriverWait(browser,6).until(lambda b:b.find_element("id","enable"))
+    assert "localhost" in browser.find_element("tag name","main").text
+    button.click()
+    with browser.context(browser.CONTEXT_CHROME):
+        WebDriverWait(browser,8).until(lambda b:b.execute_script("""
+            const prompt=[...document.querySelectorAll('popupnotification')].find(e=>!e.hidden && e.id.includes("webext-permissions"));
+            const b=prompt?.querySelector(".popup-notification-"+(arguments[0]?"primary":"secondary")+"-button");
+            if (!b || b.disabled) return false;
+            b.click();return true;""",ok))
+    WebDriverWait(browser,8).until(lambda b:len(b.window_handles)==1)
+    browser.switch_to.window(home)
+
+def firefox(materials=False, retry=False, radix=False, playback=False):
     prior=DATA/"historico.json"
     if prior.is_file():
         records=json.loads(prior.read_text(encoding="utf-8"))
@@ -244,7 +272,7 @@ def firefox(materials=False, retry=False, radix=False):
     from selenium.webdriver.common.keys import Keys
     dest=DATA/("firefox-"+str(time.time_ns()))
     dest.mkdir()
-    phase="radix" if radix else "retry" if retry else "materials" if materials else "firefox"
+    phase="playback" if playback else "radix" if radix else "retry" if retry else "materials" if materials else "firefox"
     if radix:
         subprocess.run(["node",str(ROOT/"tests/support/bundle-radix.cjs")],cwd=ROOT,check=True)
     app=run(phase)
@@ -255,7 +283,10 @@ def firefox(materials=False, retry=False, radix=False):
         print("Firefox",browser.capabilities["browserVersion"],flush=True)
         addon=DATA/"Firefox/Download-Everything.zip"
         print("Extensão",browser.install_web_extension(str(addon),permanent=False),flush=True)
-        browser.get(BASE+("/materiais?radix" if radix else "/materiais?retry" if retry else "/materiais" if materials else "/pagina"))
+        browser.get(BASE+("/playback" if playback else "/materiais?radix" if radix else "/materiais?retry" if retry else "/materiais" if materials else "/pagina"))
+        if playback:
+            from selenium.webdriver.support.ui import WebDriverWait
+            WebDriverWait(browser,9).until(lambda b:b.execute_script("const v=document.querySelector('video');return !v.paused && v.readyState>=2"))
         if radix:
             from selenium.webdriver.support.ui import WebDriverWait
             selector='#lesson-tabs button[role="tab"][aria-controls$="-content-materials"]'
@@ -270,6 +301,22 @@ def firefox(materials=False, retry=False, radix=False):
         with browser.context(browser.CONTEXT_CHROME):
             ActionChains(browser).key_down(Keys.ALT).key_down(Keys.SHIFT).send_keys('d').key_up(Keys.SHIFT).key_up(Keys.ALT).perform()
         time.sleep(1.3)
+        if playback:
+            wait("NEGAR_QUADRO",15)
+            permission_dialog(browser,False)
+            wait("PERMITIR_QUADRO",12)
+            permission_dialog(browser,True)
+            wait("NOVO_PLAYER",20)
+            browser.execute_script("""const v=document.createElement('video');
+                v.title="Tardio";v.preload="none";v.src="/tardio.mp4";document.body.append(v)""")
+            wait("NAVEGAR_AULA",14)
+            browser.execute_script("""history.pushState({},'','/playback?nova');
+                document.querySelector('video').dispatchEvent(new Event("encrypted"));
+                const a=document.createElement('a');a.href='/outra.pdf';a.download='outra.pdf';document.body.append(a);""")
+            wait("PLAYBACK_OK",15)
+            assert app.wait(timeout=8)==0
+            assert not any(p.is_file() for p in dest.iterdir())
+            return
         if phase=="firefox" and "Aba analisada" not in report():
             with browser.context(browser.CONTEXT_CHROME):
                 print("Comando",browser.execute_script("""const key=document.querySelector('#ext-keyset-id-download-everything_local_app key'); key.doCommand(); return key.outerHTML;"""),flush=True)
@@ -418,7 +465,7 @@ def media():
 if __name__=="__main__":
     parser=argparse.ArgumentParser()
     parser.add_argument("--release",action="store_true",help="Use the separately staged static probe under target/isolated release")
-    parser.add_argument("mode",choices=["manual","firefox","media","notices","materials","gallery","panels","retry","radix","design","all"],default="all",nargs="?")
+    parser.add_argument("mode",choices=["manual","firefox","media","notices","materials","gallery","panels","retry","radix","playback","design","all"],default="all",nargs="?")
     mode=parser.parse_args().mode
     LOG.write_text("",encoding="utf-8")
     (DATA/"sem-integracao").unlink(missing_ok=True)
@@ -436,6 +483,7 @@ if __name__=="__main__":
         if mode in ("materials","all"): firefox(materials=True)
         if mode in ("retry","all"): firefox(retry=True)
         if mode in ("radix","all"): firefox(radix=True)
+        if mode in ("playback","all"): firefox(playback=True)
         if mode in ("firefox","all"): firefox()
         if mode=="media": media()
     finally:

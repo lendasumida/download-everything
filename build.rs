@@ -7,6 +7,7 @@ fn main() {
     for name in [
         "manifest.json",
         "background.js",
+        "playback.js",
         "lesson.js",
         "materials.js",
         "scan.js",
@@ -21,6 +22,10 @@ fn main() {
             src = src.replace(
                 "br.download_everything.firefox",
                 "br.download_everything.test",
+            );
+            src = src.replace(
+                "/* local video fixture */",
+                r#"|| (host==="localhost" && new URL(href).pathname==="/quadro-video")"#,
             );
             // Only the disposable integration build accepts our loopback lesson fixture.
             src = src.replace(

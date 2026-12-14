@@ -193,6 +193,7 @@ fn start() -> Result<()> {
         selection: String::new(),
         first: true,
         following: false,
+        playback: None,
         refresh_pending: false,
         requested: String::new(),
         lookup: None,
@@ -244,6 +245,7 @@ struct Manager {
     selection: String,
     first: bool,
     following: bool,
+    playback: Option<String>,
     refresh_pending: bool,
     requested: String,
     lookup: Option<usize>,
@@ -342,6 +344,7 @@ impl Manager {
         let page = scan.url.clone();
         let include_player = video::sources(scan).is_empty();
         // Keep the user's requested page stable while the public probes run.
+        self.stop_playback();
         self.stop_following();
         let id = uuid::Uuid::new_v4().to_string();
         let proxy = self.proxy.clone();
@@ -401,9 +404,14 @@ impl Manager {
                 self.video_message = video::notice(&scan, false).into();
             }
         }
+        let updating = self.playback.is_some() && scan.scan_id == self.playback && automatic;
+        let previous = updating.then(|| self.selection.clone());
+        if !updating {
+            self.stop_playback();
+        }
         self.selection = uuid::Uuid::new_v4().to_string();
         self.post(json!({"type":"gallery","url":scan.url,"title":scan.title,"browser":browser,"selectionId":self.selection,
-            "automatic":automatic,"items":scan.items,"blocked":scan.blocked,"limited":scan.limited,
+            "previousSelection":previous,"revision":scan.revision,"automatic":automatic,"items":scan.items,"blocked":scan.blocked,"limited":scan.limited,
             "hotmart":scan.hotmart,"protectedMedia":scan.protected_media,"players":scan.players,"lessonPanel":scan.lesson_panel,
             "canExpand":discovery::eligible(&scan),
             "searching":self.resolver.is_some(),"videoMessage":self.video_message}));
@@ -412,6 +420,7 @@ impl Manager {
     }
     fn analyze(&mut self, s: &str) -> Result<()> {
         let url = media::normalize(s)?;
+        self.stop_playback();
         self.cancel_extra();
         self.stop_following();
         self.stop_scan();
@@ -541,7 +550,7 @@ impl Manager {
             scan.scan_id.is_none() || f.local || !f.format.is_empty() || f.url.starts_with("data:")
         });
         if !remote.is_empty() {
-            self.send(json!({"cmd":"download","scanId":scan.scan_id,"indexes":remote.iter().map(|f|f.index).collect::<Vec<_>>()}))?;
+            self.send(json!({"cmd":"download","scanId":scan.scan_id,"revision":scan.revision,"indexes":remote.iter().map(|f|f.index).collect::<Vec<_>>()}))?;
         }
         let lesson = remote.iter().any(|f| f.button);
         if !local.is_empty() {
@@ -573,6 +582,29 @@ impl Manager {
                     self.post(result);
                 }
             }
+            "playbackStatus" => {
+                if self.playback.is_some() && msg["scanId"].as_str() == self.playback.as_deref() {
+                    let state = msg["state"].as_str().unwrap_or("stopped");
+                    if !matches!(state, "permission" | "watching") {
+                        self.playback = None;
+                    }
+                    self.post(
+                        json!({"type":"playbackStatus","state":state,"selectionId":self.selection}),
+                    );
+                }
+            }
+            "playbackUpdate" => {
+                let next: Scan = serde_json::from_value(msg)?;
+                if self.playback.is_some()
+                    && self.playback == next.scan_id
+                    && self
+                        .gallery
+                        .as_ref()
+                        .is_some_and(|prev| prev.accepts_update(&next))
+                {
+                    self.display(next, true, true)?;
+                }
+            }
             "scan" => {
                 let automatic = msg["automatic"] == true;
                 if !automatic || self.following {
@@ -591,6 +623,9 @@ impl Manager {
                 self.settings();
             }
             "error" => {
+                if self.playback.is_some() && msg["playback"] == true {
+                    self.stop_playback();
+                }
                 self.reveal();
                 self.error(
                     msg["message"]
@@ -612,6 +647,14 @@ impl Manager {
             _ => {}
         }
         Ok(())
+    }
+    fn stop_playback(&mut self) {
+        if let Some(id) = self.playback.take() {
+            let _ = self.send(json!({"cmd":"observePlayback","active":false,"scanId":id}));
+            self.post(
+                json!({"type":"playbackStatus","state":"stopped","selectionId":self.selection}),
+            );
+        }
     }
     fn stop_following(&mut self) {
         if self.following {
@@ -660,6 +703,27 @@ impl Manager {
                 );
                 self.send(json!({"cmd":"scanActive"}))?;
             }
+            "observePlayback" => {
+                ensure!(
+                    msg["selectionId"] == self.selection,
+                    "A página mudou. Atualize a análise."
+                );
+                if msg["active"] == true {
+                    ensure!(
+                        !self.following && self.firefox_version == env!("CARGO_PKG_VERSION"),
+                        "Atualize a extensão ou pare de acompanhar a aba."
+                    );
+                    let id = self
+                        .gallery
+                        .as_ref()
+                        .and_then(|s| s.scan_id.clone())
+                        .context("Use a extensão do Firefox.")?;
+                    self.send(json!({"cmd":"observePlayback","active":true,"scanId":id}))?;
+                    self.playback = Some(id);
+                } else {
+                    self.stop_playback();
+                }
+            }
             "retryLesson" => {
                 let scan = self.gallery.as_ref().context("Abra a aula no Firefox.")?;
                 ensure!(
@@ -673,6 +737,7 @@ impl Manager {
             "expand" => self.more(&msg)?,
             "stop" => self.stop_scan(),
             "clearGallery" => {
+                self.stop_playback();
                 self.stop_following();
                 self.stop_scan();
                 self.cancel_video();
@@ -740,6 +805,7 @@ impl Manager {
                 self.firefox_version.clear();
                 self.firefox = out;
                 if self.firefox.is_none() {
+                    self.stop_playback();
                     self.following = false;
                     self.queue.offline();
                     self.show_queue();
