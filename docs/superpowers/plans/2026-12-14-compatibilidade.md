@@ -44,7 +44,7 @@
 
 As etapas A1 a A3 compartilham o contrato de player. A4 e A5 podem ser testadas usando os exemplos locais antes da validação da aula. Para cada etapa, rodar primeiro o teste que expõe o problema, depois a correção mínima e a verificação indicada. Registrar uma alteração isolada por etapa na futura implementação. Os nomes de testes, arquivos novos e interfaces abaixo são propostos.
 
-### A1 · Exibir a presença do player independentemente do download
+### Task A1 · Exibir a presença do player independentemente do download
 
 **Contrato** — Estender `Scan` em `src/media.rs` com `players: Vec<PlayerObservation>` por padrão vazio. Cada observação usa `id` opaco, `frameId`, `access` (completo, parcial ou desconhecido), `playing`, `temporary` e `protection` (sem sinal, indicado ou incerto). Informações de reprodução podem ser desconhecidas. Um quadro de provedor conhecido é evidência de player possível. Somente um elemento observado ou uma fonte de vídeo estabelecem evidência mais forte.
 
@@ -53,7 +53,7 @@ As etapas A1 a A3 compartilham o contrato de player. A4 e A5 podem ser testadas 
 - [ ] Em `src/main.rs`, enviar `players` na galeria. Em `ui/index.html`, `ui/app.js` e `ui/style.css`, reutilizar a seção Vídeos e o espaço dos avisos. Exibir título e estado, sem caixa de seleção quando não houver arquivo. Substituir a linha pelo item resolvido usando a mesma identidade. Não exibir a indicação provisória junto com o vídeo pronto.
 - [ ] Em `tests/support/probe.js`, ampliar `notices`. Conferir `1 vídeo detectado · 3 arquivos disponíveis`, seleção total de três, filtro Vídeos útil e troca para uma linha com qualidades sem duplicação. Rodar `node tests/scanner.cjs` e `python tests/integration.py notices` com o executável de teste recompilado. Esperar `NOTICES_OK`.
 
-### A2 · Detectar a reprodução na aba certa
+### Task A2 · Detectar a reprodução na aba certa
 
 **Contrato** — Adicionar a mensagem `observePlayback(scanId)` da interface para a extensão. A UI envia `selectionId` ao Rust, que confere a seleção e obtém o `scanId` correspondente. A extensão acumula `playbackUpdate(scanId, revision, players, sources)`. A origem interna é a combinação de aba, documento, quadro e geração da navegação. Cada fonte traz a URL em memória e um vínculo com o player ou a indicação de vínculo incerto.
 
@@ -63,7 +63,7 @@ As etapas A1 a A3 compartilham o contrato de player. A4 e A5 podem ser testadas 
 - [ ] Em `src/main.rs` e `ui/app.js`, aceitar apenas revisões crescentes da análise ativa. Marcar um PDF pode continuar pausando o acompanhamento geral, mas a busca pontual já autorizada mantém o prazo daquela aula. Ao trocar de aba, aula ou documento, revogar acesso, fechar ou cancelar, invalidar a leitura e descartar o material temporário. Nunca remover permissões previamente concedidas por outra função.
 - [ ] Rodar `python tests/integration.py playback` e `python tests/integration.py radix`. Esperar `PLAYBACK_OK` e `RADIX_OK`. Confirmar que o PDF continua marcado após a chegada das qualidades e que o segundo vídeo não recebe nenhum evento da aula anterior.
 
-### A3 · Separar proteção, falta de acesso e falhas de formato
+### Task A3 · Separar proteção, falta de acesso e falhas de formato
 
 **Contrato** — Em `src/video.rs`, vincular `Source` e o resultado de cada consulta ao identificador de origem. Introduzir `enum ResolveOutcome { Ready, ProtectedSignal, AccessDenied, Unsupported, TimedOut, ToolUnavailable, Unknown }`. A ausência de sinal não certifica que o conteúdo esteja livre. Clientes antigos sem atribuição por origem mantêm a decisão conservadora.
 
@@ -73,7 +73,7 @@ As etapas A1 a A3 compartilham o contrato de player. A4 e A5 podem ser testadas 
 - [ ] Em `src/video.rs`, separar timeout, erro de ferramenta, rejeição de acesso constatada, transmissão ao vivo fora do escopo e retorno incompatível. Usar estados estruturados e descartar detalhes sensíveis. Quando o extrator só informar falha genérica, retornar `Unknown`. Conservar o filtro `has_drm` e nunca resolver uma fonte protegida.
 - [ ] Em `src/main.rs` e `ui/app.js`, mostrar uma ação contextual por linha. Ordenar versões por resolução decrescente, separar áudio e legendas e preservar a versão escolhida. Rodar `cargo test --locked video::tests` e o modo `notices`. Esperar uma fonte pública independente, os dois anexos e nenhuma ação de baixar para a origem protegida.
 
-### A4 · Evitar que recursos secundários ocupem toda a coleta
+### Task A4 · Evitar que recursos secundários ocupem toda a coleta
 
 **Contrato** — Acrescentar `limits: { responses, sources, items }` com os totais descartados, preservando `limited`. Aplicar a prioridade na extensão antes do corte de respostas, fontes e itens. Manter os limites atuais de 900 respostas, 20 fontes e 4.000 itens por análise, bem como os limites de tamanho das mensagens.
 
@@ -82,7 +82,7 @@ As etapas A1 a A3 compartilham o contrato de player. A4 e A5 podem ser testadas 
 - [ ] Em `firefox/scan.js`, `firefox/background.js` e `src/media.rs`, reservar capacidade para itens prioritários também ao combinar quadros e limitar os 4.000 resultados. Não encerrar a leitura de elementos prioritários no primeiro esgotamento por imagens. Manter os demais limites de trabalho, indicar leitura parcial e não reatribuir índices de um lote já publicado.
 - [ ] Repetir `node tests/compatibilidade.cjs`. Verificar `streams.includes(principal) === true`, `limited === true` quando houver descarte e ausência de segmentos soltos nas duas ordens de entrada. Conferir que o agrupamento só funde fontes associadas ao mesmo conteúdo.
 
-### A5 · Reconciliar HTML, tipo de resposta e nome de arquivo
+### Task A5 · Reconciliar HTML, tipo de resposta e nome de arquivo
 
 **Contrato** — Criar `firefox/file-types.js` com `classifyResponse({url, mime, disposition})`, retornando `{kind, ext, filename, stream}` ou `null`. Usar a mesma tabela no observador e no leitor de páginas. Registrar o arquivo em `firefox/manifest.json` e `build.rs`, incluí-lo nas injeções do Firefox e no script isolado do leitor manual em `src/views.rs`. Ajustar o carregamento nas simulações de `tests/scanner.cjs`.
 
@@ -94,7 +94,7 @@ As etapas A1 a A3 compartilham o contrato de player. A4 e A5 podem ser testadas 
 
 **Marco A** — Publicar a primeira melhoria apenas depois de verificar o caminho completo. Na aula autorizada, testar com Descrição aberta, com play antes e depois do atalho e com a troca de aula. Registrar se apareceu o player, se houve fonte compatível e se os três anexos se mantiveram. Se o vídeo indicar proteção, o resultado correto é a explicação e a ação oficial. Se a aula não estiver acessível no teste, manter o caso marcado como não verificado.
 
-### B1 · Melhorar a busca por link colado
+### Task B1 · Melhorar a busca por link colado
 
 **Contrato** — Em `src/views.rs` e `src/main.rs`, publicar `ReaderUpdate { epoch, revision, items, streams, finished }` dentro do perfil privado existente. Em `src/discovery.rs`, reaproveitar a mesclagem por identidade, sem reiniciar a galeria nem confundir `epoch` do leitor com o da análise de vídeos.
 
@@ -103,7 +103,7 @@ As etapas A1 a A3 compartilham o contrato de player. A4 e A5 podem ser testadas 
 - [ ] No modo manual, tratar páginas com login pela ação **Usar aba do Firefox**. Nunca copiar a sessão. Em `src/discovery.rs` e `src/main.rs`, permitir nova tentativa pública em **Buscar mais** quando uma candidata falhar e a página for elegível, evitando repetir uma consulta já concluída. Respeitar a exclusão de páginas privadas e protegidas.
 - [ ] Rodar `python tests/integration.py manual_late` e `python tests/integration.py manual`. Esperar `MANUAL_LATE_OK` e `MANUAL_OK`, um PDF tardio, uma família de imagem, nenhuma mistura de páginas e nenhum download automático.
 
-### B2 · Dar uma alternativa para botões e arquivos gerados pelo site
+### Task B2 · Dar uma alternativa para botões e arquivos gerados pelo site
 
 **Contrato** — Em `firefox/manifest.json` e `firefox/background.js`, acrescentar a permissão [menus](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/menus) somente na entrega deste recurso. Oferecer **Analisar este link** e **Analisar seleção**. Vincular ações oficiais ao contexto original pelo contrato `scanId + frameId + actionId` de `firefox/materials.js`. Não generalizar o clique automático de um site para qualquer outro.
 
@@ -112,7 +112,7 @@ As etapas A1 a A3 compartilham o contrato de player. A4 e A5 podem ser testadas 
 - [ ] Manter na página as ações que geram um arquivo ou dependem de formulário. Não repetir [POST](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Methods/POST). Mostrar **Abrir no site** quando houver uma ação identificada sem link reutilizável. Usar [downloads.onCreated](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/downloads/onCreated) para acompanhar a transferência real e impedir duplicação na fila.
 - [ ] Rodar `python tests/integration.py actions`, `python tests/integration.py materials` e `python tests/integration.py firefox`. Esperar `ACTIONS_OK`, `MATERIAIS_OK` e `FIREFOX_OK`. Repetir com a aba original fechada e confirmar que nenhuma outra recebeu o clique.
 
-### C1 · Explorar páginas públicas vinculadas, quando solicitado
+### Task C1 · Explorar páginas públicas vinculadas, quando solicitado
 
 **Contrato** — Em `ui/index.html` e `ui/app.js`, ampliar **Buscar mais** com escopo, tipos, tamanho e cancelamento. Criar `src/site_search.rs` e registrar o módulo em `src/main.rs`. Entrada `SearchScope { page_limit, depth, selected_urls, kinds }`. Saída incremental pelo canal existente de busca ampliada. A lista de URLs parte apenas dos links apresentados para escolha.
 
