@@ -122,25 +122,15 @@ fn publish_addon(path: &Path, bytes: &[u8]) -> io::Result<()> {
         // Firefox can memory-map the ZIP until reload. Keep that mapping on
         // the old file while publishing the fully written ZIP at the same path.
         let backup = path.with_extension("zip.bak");
-        let wide = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
-        let (to, from, previous) = (wide(path), wide(&stage), wide(&backup));
-        // SAFETY: the three UTF-16 buffers are terminated and live through the call.
-        let ok = unsafe {
-            ReplaceFileW(
-                to.as_ptr(),
-                from.as_ptr(),
-                previous.as_ptr(),
-                0,
-                std::ptr::null(),
-                std::ptr::null(),
-            )
-        };
-        if ok == 0 {
-            let error = io::Error::last_os_error();
-            if !path.try_exists()? && backup.try_exists()? {
-                let _ = fs::rename(backup, path);
+        if let Err(error) = replace_addon(path, &stage, &backup) {
+            if !backup.try_exists()? || !path.try_exists()? || !stage.try_exists()? {
+                return Err(error);
             }
-            return Err(error);
+            // Firefox may still hold the first backup across a second upgrade.
+            // Do not overwrite the mapping or divert Reload to a stale ZIP.
+            let temporary = stage.with_extension("bak");
+            replace_addon(path, &stage, &temporary)?;
+            let _ = fs::remove_file(temporary);
         }
         Ok(())
     })();
@@ -148,6 +138,29 @@ fn publish_addon(path: &Path, bytes: &[u8]) -> io::Result<()> {
         let _ = fs::remove_file(stage);
     }
     result
+}
+fn replace_addon(path: &Path, stage: &Path, backup: &Path) -> io::Result<()> {
+    let wide = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
+    let (to, from, previous) = (wide(path), wide(stage), wide(backup));
+    // SAFETY: the three UTF-16 buffers are terminated and live through the call.
+    let ok = unsafe {
+        ReplaceFileW(
+            to.as_ptr(),
+            from.as_ptr(),
+            previous.as_ptr(),
+            0,
+            std::ptr::null(),
+            std::ptr::null(),
+        )
+    };
+    if ok == 0 {
+        let error = io::Error::last_os_error();
+        if !path.try_exists()? && backup.try_exists()? {
+            let _ = fs::rename(backup, path);
+        }
+        return Err(error);
+    }
+    Ok(())
 }
 pub fn register(enable: bool) -> Result<()> {
     let root = RegKey::predef(HKEY_CURRENT_USER);

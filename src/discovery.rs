@@ -1,6 +1,7 @@
 //! User-requested, bounded discovery of public gallery and player media.
 use crate::{
     media::{Media, Scan, extension, safe_name, web_url},
+    site_search::{public_host, public_page},
     video,
 };
 use anyhow::{Context, Result, ensure};
@@ -10,44 +11,14 @@ use tokio::{io::AsyncReadExt, process::Command, time::timeout};
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 const MAX_PHOTOS: usize = 80;
-fn site(host: &str, domain: &str) -> bool {
-    host == domain || host.strip_suffix(domain).is_some_and(|x| x.ends_with('.'))
+pub fn can_expand(scan: &Scan) -> bool {
+    scan.context.is_empty() && !scan.restricted() && !scan.login && !scan.expired && !scan.hotmart
 }
-fn public_host(url: &url::Url) -> bool {
-    url.domain().is_some_and(|h| {
-        h.contains('.')
-            && !["local", "localhost", "lan", "home.arpa", "internal"]
-                .iter()
-                .any(|s| site(h, s))
-    })
-}
+
 pub fn eligible(scan: &Scan) -> bool {
-    !scan.protected_media
-        && !scan.hotmart
-        && web_url(&scan.url).is_some_and(|u| {
-            let h = u.domain().unwrap_or_default();
-            public_host(&u)
-                && !site(h, "hotmart.com")
-                && !site(h, "hotmart.com.br")
-                && !site(h, "hotmartplayer.com")
-                && !u.query_pairs().any(|(k, _)| {
-                    matches!(
-                        k.to_ascii_lowercase().as_str(),
-                        "access_token"
-                            | "token"
-                            | "auth"
-                            | "authorization"
-                            | "session"
-                            | "sessionid"
-                            | "password"
-                            | "key"
-                            | "x-amz-signature"
-                            | "signature"
-                            | "sig"
-                    )
-                })
-                && !u.path().to_ascii_lowercase().ends_with(".m3u8")
-                && !u.path().to_ascii_lowercase().ends_with(".mpd")
+    can_expand(scan)
+        && web_url(&scan.url).is_some_and(|url| {
+            public_page(&url) && !matches!(extension(url.path()).as_str(), "m3u8" | "mpd")
         })
 }
 
@@ -185,6 +156,27 @@ pub async fn search(page: String, include_player: bool) -> Vec<Media> {
         items.extend(photos);
     }
     items
+}
+
+/// Keep a confirmed higher resolution when a responsive image switches
+/// back to its thumbnail. Use the current DOM as authority for removals.
+pub fn preserve_images(previous: &Scan, next: &mut Scan) {
+    let old: HashMap<_, _> = previous
+        .items
+        .iter()
+        .filter(|f| f.kind == "image")
+        .map(|f| (f.url.as_str(), f))
+        .collect();
+    for f in next.items.iter_mut().filter(|f| f.kind == "image") {
+        if let Some(prior) = old.get(f.url.as_str())
+            && prior.width > f.width
+            && prior.height > 0
+        {
+            f.width = prior.width;
+            f.height = prior.height;
+            f.original |= prior.original;
+        }
+    }
 }
 
 pub fn merge(existing: &mut Vec<Media>, files: Vec<Media>) -> (usize, usize) {

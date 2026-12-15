@@ -147,7 +147,13 @@ async function runProbe(url,phase) {
       input(url+"/aviso");
       await check("Página com player e anexo",()=>results?.url.endsWith("/aviso")&&!busy,25000);
       const notice=()=>$("mediaStatus").textContent;
-      const lesson={...results,url:"https://club.hotmart.com/aula",browser:true};
+      await check("O quadro do player atravessa a ponte Rust",()=>results.players?.[0]?.access==="partial",800);
+      click("#diagnosticButton");
+      await check("Diagnóstico sem URLs, títulos, conta ou nomes",()=>$("diagnostic").open &&
+        /1 player/.test($("diagnosticReport").textContent) && !/(https?|hotmart|Exercícios|Filme|private|\.pdf)/i.test($("diagnosticReport").textContent),750);
+      $("diagnostic").close();
+      const observed=results.players;
+      const lesson={...results,players:[],url:"https://club.hotmart.com/aula",browser:true};
       await check("Link manual explicado sem afirmar DRM",()=>/link manual/i.test(notice())&&!/DRM/.test(notice()),600);
       const configureBrowser=following=>configure({...settings,connected:true,following,firefoxVersion:settings.version});
       configureBrowser(true);
@@ -201,16 +207,120 @@ async function runProbe(url,phase) {
       await check("Material de apoio continua acessível",()=>shown.length===1 && results.items[shown[0]].name==="roteiro.pdf",600);
       setResults({...lesson,items:[...lesson.items,{kind:"video",name:"video.mp4",url:url+"/viagem.mp4",ext:"mp4"}]});
       await check("Vídeo direto não recebe aviso de indisponibilidade",()=>$("mediaStatus").hidden && $("count-video").textContent==="1",600);
+      const docs=["Exercícios.pdf","Diálogo.pdf","Diálogo.mp3"].map((name,i)=>({
+        name,kind:i===2?"audio":"document",material:true,url:url+"/material-"+i,ext:i===2?"mp3":"pdf"
+      }));
+      setResults({...lesson,players:observed,items:[...docs]});
+      await check("Vídeo detectado não vira download",()=>$("count-video").textContent==="1" &&
+        $("summary").textContent.includes("1 vídeo detectado · 3 arquivos disponíveis") &&
+        document.querySelector("[data-group=video] .playerRow") && shown.length===3,900);
+      click("#all");
+      await check("Selecionar todos só marca os três anexos",()=>chosen.size===3,700);
+      click("[data-kind=video]");
+      await check("Filtro de vídeos exibe o estado sem caixa de download",()=>!$("results").hidden &&
+        $("emptyFilter").hidden && $("all").disabled && /parcial/i.test($("results").textContent),800);
+      await shot("33-player");
+      addFormats({selectionId:results.selectionId,searching:false,items:[{name:"Aula",kind:"video",playerId:observed[0].id,
+        url:url+"/viagem.mp4",format:"hd",quality:"720p",ext:"mp4"}]});
+      await check("Resolução substitui a linha sem duplicata",()=>!document.querySelector(".playerRow") &&
+        $("count-video").textContent==="1" && shown.length===1 && chosen.size===3,800);
+      const mixed=[{...observed[0],id:"private",protection:"indicated"},{...observed[0],id:"access",access:"denied"},
+        {...observed[0],id:"late",access:"full",outcome:"timedOut"},{...observed[0],id:"ready",access:"full"}];
+      setResults({...lesson,players:mixed,protectedMedia:true,items:[...docs,
+        {name:"Filme",kind:"video",playerId:"ready",url:url+"/video.mp4",format:"hd",ext:"mp4"}]});
+      const states=()=>$("results").textContent;
+      await check("Causas independentes sem bloquear filme ou anexos",()=>chosen.size===0 && shown.length===4 &&
+        /proteção/.test(states()) && /acesso recusado/i.test(states()) && /tempo/i.test(states()),800);
+      setResults({...lesson,hotmart:false,players:observed,items:[...docs]});
+      click("[data-group=video] .playerRow button");
+      await check("Diagnóstico do player escolhido sem identificador",()=>$("diagnostic").open &&
+        $("diagnosticTitle").textContent==="Diagnóstico do vídeo" && /Acesso parcial/.test($("diagnosticReport").textContent) &&
+        !$("diagnosticReport").textContent.includes("https:"),1000);
+      $("diagnostic").close();
+      const fixture=name=>new Promise(resolve=>{
+        const finish=({data})=>{
+          if(data.type!=="fixtureDone"||data.name!==name)return;
+          bridge.removeEventListener("message",finish);
+          resolve();
+        };
+        bridge.addEventListener("message",finish);
+        signal("fixture",name);
+      });
+      const failures=[];
+      function verify(ok,name){log((ok?"OK  ":"ERRO  ")+name);if(!ok) failures.push(name);}
+      await fixture("first");
+      click("[data-group=material] .select input");
+      await fixture("reorder");
+      verify(chosen.size===1 && chosen.has(1),"Botões homônimos seguem a ação original");
+      await fixture("new-button");
+      verify(!chosen.size,"Um botão substituído não herda a seleção");
+      await fixture("first");
+      click("[data-group=material] .select input");
+      await fixture("reload");
+      verify(!chosen.size,"Recarregar o mesmo endereço descarta a seleção");
+      for (const denied of ["signal","denied"]) {
+        await fixture("first");
+        await fixture("ready");
+        click("#all");
+        verify(chosen.size===4 && families.some(f=>f.indexes.length===2),"Uma seleção para MP4 e HLS do mesmo vídeo");
+        const old=results.selectionId;
+        await fixture(denied);
+        verify(old!==results.selectionId && !results.items.some(f=>f.playerId==="one") &&
+          results.items.some(f=>f.playerId==="two") && chosen.size===3 && !results.canExpand &&
+          document.querySelector(".playerRow"),"Retração de opções e preservação dos irmãos após "+denied);
+        await fixture("ready");
+        verify(results.items.length===3 && !results.items.some(f=>f.playerId==="one"),"Resposta atrasada ignorada após "+denied);
+        await fixture("reorder");
+        verify(results.items.length===3,"Um novo inventário do mesmo documento mantém a restrição");
+      }
+      await fixture("disconnect");
+      verify(results.expired && $("save").disabled,"Desconectar invalida também os formatos locais do Firefox");
+      if(failures.length)throw new Error(failures.join(", "));
       log("NOTICES_OK");
+    } else if (phase==="site_search"){
+      const before=jobs.length, extra=()=>results.items.filter(f=>f.expanded);
+      const fields=()=>Array.from($("sitePages").querySelectorAll("input"));
+      input(url+"/site");
+      await check("Acervo analisado",()=>results?.items.some(f=>f.name==="inicio.pdf")&&!busy);
+      click("[data-group=document] .select input");
+      click("#expandPage");
+      await check("Prévia apenas com páginas elegíveis",()=>$("siteSearch")?.open &&
+        fields().map(f=>f.value.split("/").pop()).join()==="one,two,escape,slow" && $("startSite").disabled,1800);
+      fields().slice(0,3).forEach(f=>f.click());
+      $("siteKind").value="document";
+      $("siteMin").value="1";
+      await shot("37-previa");
+      log("SITE_CHOSEN");
+      click("#startSite");
+      await check("Busca finalizada com indicação de redirecionamento",()=>
+        $("expandPage").getAttribute("aria-busy")==="false" && $("siteReport").textContent.includes("redirecionamento"),9000);
+      await check("Quatro documentos únicos, origem, tamanho e parâmetros de CDN distintos",()=>
+        extra().length===4 && extra().every(f=>f.kind==="document" && f.foundOn.includes("/site/")) &&
+        new Set(extra().filter(f=>f.url.includes("cdn.example.org")).map(f=>f.url)).size===2 &&
+        extra().some(f=>f.name==="colecao.pdf" && f.sizeLabel==="Tamanho desconhecido") &&
+        extra().some(f=>f.name==="ficha.pdf" && f.sizeLabel.includes("4 KB")) && chosen.size===1,1500);
+      await shot("38-encontrados");
+      click("#expandPage");
+      fields().at(-1).click();
+      click("#startSite");
+      await check("Cancelamento disponível",()=>$("expandPage").getAttribute("aria-busy")==="true",1300);
+      await delay(300);
+      click("#expandPage");
+      await delay(2000);
+      await check("Cancelar mantém os arquivos, seleção e fila",()=>extra().length===4 && chosen.size===1 &&
+        $("siteReport").textContent.includes("cancelada") && jobs.length===before,1000);
+      log("SITE_SEARCH_OK");
     } else if (phase==="gallery"){
       input("https://www.flickr.com/photos/nasacommons/9460188482");
       await check("Página pública do Flickr",()=>results?.url.includes("flickr.com")&&!busy,30000);
       await check("Consulta adicional disponível em página pública",()=>!$("expandPage").hidden);
       click("#expandPage");
+      if ($("siteSearch")?.open) click("#currentPage");
       await check("Busca adicional em andamento",()=>$("expandPage").getAttribute("aria-busy")==="true",2000);
       click("#expandPage");
       await check("Busca adicional cancelada",()=>$("expandPage").getAttribute("aria-busy")==="false",5500);
       click("#expandPage");
+      if ($("siteSearch")?.open) click("#currentPage");
       await check("Foto da galeria pública localizada",()=>results.items.some(f=>f.expanded && f.kind==="image" &&
         f.url.includes("staticflickr.com") && f.url.includes("9460188482")),48000);
       await check("Busca ampliada concluída e sem cópias por URL",()=>$("expandPage").getAttribute("aria-busy")==="false" &&
@@ -226,6 +336,16 @@ async function runProbe(url,phase) {
       click(".cardFoot button");
       await check("Download da nova foto na fila do Windows",()=>jobs.some(j=>j.state==="done"&&j.name.includes("9460188482")&&j.source==="windows"),42000);
       log("GALLERY_OK");
+    } else if(phase==="vimeo"){
+      const initial=jobs.length;
+      input(url+"/vimeo");
+      await check("Player incorporado da demonstração do Vimeo",()=>results?.url.endsWith("/vimeo") &&
+        (results.players?.length || results.items.some(f=>f.source==="Vimeo")),26000);
+      await check("Consulta de formatos encerrada",()=>!results.searching,90000);
+      const video=results.items.filter(f=>f.source==="Vimeo" && f.kind==="video" && f.format);
+      log("Vimeo · "+video.length+" opções · "+results.players.map(p=>p.outcome).join(","));
+      await check("Qualidades do Vimeo sem enfileirar download",()=>video.length>0 && initial===jobs.length,1200);
+      log("VIMEO_OK");
     } else if(phase==="media"){
       bridge.addEventListener("message",({data})=>{if(data.type==="error") log("ERRO "+data.message);});
       input(url+"/lista.m3u8");
@@ -276,6 +396,115 @@ async function runProbe(url,phase) {
       await check("Vídeo público baixado na qualidade escolhida",()=>jobs.some(j=>j.state==="done"&&j.name.includes("144p")&&j.name.endsWith(".mp4")),115000);
       await shot("11-videos");
       log("MEDIA_OK");
+    } else if(phase==="actions"){
+      bridge.addEventListener("message",({data})=>{if(data.type==="error") log("ERRO "+data.message);});
+      await check("Canal nativo com o Firefox",()=>settings.connected,32000);
+      await check("Página com exportação disponível",()=>results?.browser && results.url.endsWith("/actions"),18000);
+      await check("Apenas a exportação explícita gera uma ação oficial",()=>results.actions?.length===1 &&
+        document.querySelectorAll(".siteAction button").length===1 && !results.items.some(f=>f.url.endsWith("/gerar")),1000);
+      const initial=results.selectionId;
+      click(".siteAction button");
+      log("REVELAR");
+      await check("Uma transferência gerada no site",()=>jobs.filter(j=>j.name==="exportacao.csv"&&j.state==="done").length===1,19000);
+      log("MENU_LINK");
+      await check("Escopo de link único",()=>results.selectionId!==initial && results.context==="link" &&
+        results.items.length===1 && results.items[0].name==="somente.pdf" && !results.canExpand,18000);
+      log("MENU_SELECAO");
+      await check("Só links que cruzam a seleção",()=>results.context==="selection" && results.items.length===2 &&
+        results.items.map(f=>f.name).sort().join("|")==="a.zip|b.mp3" && !results.actions.length,18000);
+      log("FECHAR_CONTEXTO");
+      await check("Fechar a aba invalida a ação anterior",()=>results.expired,10000);
+      await check("Transferência sem duplicata",()=>jobs.filter(j=>j.name==="exportacao.csv").length===1,500);
+      log("ACTIONS_OK");
+    } else if (phase==="manual_late"){
+      const row=name=>results?.items.find(f=>f.name===name);
+      const first=jobs.length;
+      input(url+"/redirecionar");
+      await check("Página inicial disponível antes do anexo tardio",()=>!busy && row("antes.pdf") && !row("depois.pdf"),14000);
+      click("[data-group=document] .select input");
+      $("filter").value="antes";
+      render(true);
+      const original=results.selectionId;
+      await check("PDF tardio, mídia e planilha vindas da rede",()=>row("depois.pdf") && results.items.some(i=>i.url.endsWith("clip?id=15") && i.ext==="mp4" && i.kind==="video") &&
+        results.items.some(i=>i.url.endsWith("/tabela") && i.ext==="xlsx" && i.kind==="document"),8500);
+      await check("Filtro, seleção e identidade preservados",()=>chosen.size===1 && results.items[[...chosen][0]].name==="antes.pdf" &&
+        results.items.filter(f=>f.url.endsWith("/depois.pdf")).length===1 && $("filter").value==="antes" && results.selectionId===original,1000);
+      await check("Uma imagem com a versão maior primeiro",()=>families.filter(g=>g.section==="image").length===1 &&
+        families.some(g=>g.indexes.length===2 && results.items[g.indexes[0]].width>=1400),1500);
+      await check("Leitor encerra dentro do prazo",()=>results.readerActive===false,8500);
+      input(url+"/real.pdf");
+      await check("Resposta PDF confirmada pelo servidor",()=>!busy && results.url.endsWith("/real.pdf") && row("real.pdf")?.kind==="document",6500);
+      input(url+"/login.pdf");
+      await check("Login com endereço PDF não é documento",()=>!busy && results.url.endsWith("/login.pdf") &&
+        results.login && !results.items.some(i=>i.kind==="document") && !$("useFirefox").hidden,12000);
+      input(url+"/muda");
+      await check("Leitura antes da mudança de rota",()=>row("primeiro.pdf") && !busy,12000);
+      await delay(3100);
+      await check("Mudança de rota não mistura resultados",()=>!row("mistura.pdf")&&!results.readerActive,2000);
+      input(url+"/delayed");
+      await check("Primeiro link carregado",()=>row("antes.pdf") && !busy,10000);
+      input(url+"/outra-pagina");
+      await check("Segundo link substitui o primeiro",()=>row("unico.zip") && !busy,10000);
+      await delay(3300);
+      await check("Leitura cancelada não retorna nem baixa nada",()=>!row("depois.pdf")&&!row("antes.pdf")&&jobs.length===first,500);
+      input(url+"/anexo-real");
+      await check("Anexo PDF direto confirmado pelo tipo e pelo nome",()=>!busy && row("Guia-real.pdf")?.kind==="document",6500);
+      input(url+"/anexo-falso");
+      await check("Resposta direta do site",()=>!busy && (results.url.endsWith("/anexo-falso") || !$("toast").hidden),8500);
+      const refused=!row("Guia.pdf") && !$("toast").hidden && $("toast").classList.contains("error");
+      log((refused?"OK  ":"ERRO  ")+"HTML como anexo não pode ser listado como PDF");
+      input(url+"/link-falso");
+      await check("Link do documento antes da resposta",()=>!busy && row("falso.pdf"),6500);
+      const oldJobs=new Set(jobs.map(j=>j.id));
+      const current=()=>jobs.find(j=>!oldJobs.has(j.id) && /^(Guia|falso)/i.test(j.name));
+      send("download",{selectionId:results.selectionId,revision:results.revision,indexes:[results.items.indexOf(row("falso.pdf"))]});
+      await check("Resposta de transferência concluída",()=>["done","error"].includes(current()?.state),7000);
+      if(current().state!=="error" || !/página/i.test(current().error)) throw new Error("HTML salvo como PDF na transferência");
+      if(!refused) throw new Error("HTML listado como PDF no link direto");
+      log("OK  Arquivo HTML recusado antes de criar o PDF");
+      log("MANUAL_LATE_OK");
+    } else if(phase==="playback"){
+      bridge.addEventListener("message",({data})=>{if(data.type==="error") log("ERRO "+data.message);});
+      await check("Canal nativo com o Firefox",()=>settings.connected,32000);
+      await check("Player em reprodução antes do atalho",()=>results?.browser && results.players.some(p=>p.playing && p.temporary),22000);
+      await check("Quadro sem permissão identificado",()=>results.players.some(p=>p.access==="partial"),1200);
+      click("[data-group=document] .select input");
+      await check("PDF selecionado",()=>chosen.size===1,1200);
+      click("#observePlayback");
+      log("NEGAR_QUADRO");
+      await check("Recusa mantém os anexos e o controle da aba",()=>results.playback==="denied" && chosen.size===1 && !settings.following,15000);
+      click("#observePlayback");
+      log("PERMITIR_QUADRO");
+      await check("Somente a aba autorizada",()=>results.playback==="watching" && !settings.following,16000);
+      await check("Vídeo de outro domínio associado sem duplicar",()=>results.items.some(f=>f.url.endsWith("/aula.mp4")&&f.playerId)
+        && results.players.length===2 && $("count-video").textContent==="2" && results.revision>0,8000);
+      await check("Resumo conta o vídeo direto e o observado",()=>$("summary").textContent.includes("2 vídeos detectados"),600);
+      await shot("34-observando");
+      log("NOVO_PLAYER");
+      await check("Player tardio aparece sem perder a seleção",()=>results.items.some(f=>f.url.endsWith("/tardio.mp4")) &&
+        chosen.size===1 && results.items[[...chosen][0]].name==="roteiro.pdf",10000);
+      const revision=results.revision;
+      log("NAVEGAR_AULA");
+      await check("Outra aula encerra a leitura",()=>results.playback==="changed",8000);
+      await delay(1450);
+      await check("Descartados sinais atrasados da aula anterior",()=>results.revision===revision &&
+        !results.items.some(f=>f.url.endsWith("/outra.pdf")) && !results.protectedMedia && !settings.following,500);
+      const oldId=results.selectionId, before=results.items.length;
+      addFormats({selectionId:oldId,items:[{name:"Antigo",kind:"video",url:url+"/antigo.mp4",format:"1"}]});
+      await check("Formato atrasado não reaparece após mudar de aula",()=>results.items.length===before,500);
+      const rejected=new Promise(resolve=>{
+        const check=({data})=>{
+          if(data.type==="error" || data.type==="accepted") {
+            bridge.removeEventListener("message",check);
+            resolve(data.type);
+          }
+        };
+        bridge.addEventListener("message",check);
+      });
+      send("download",{selectionId:oldId,revision:results.revision,indexes:[...chosen]});
+      if (await Promise.race([rejected,delay(2500)])!=="error") throw new Error("Ação de outra aula passou pela ponte");
+      log("OK  A ação da aula anterior expirou");
+      log("PLAYBACK_OK");
     } else if(phase==="radix"){
       await check("Canal nativo com o Firefox",()=>settings.connected,32000);
       await check("Aba analisada pelo atalho no Radix",()=>results?.browser && results.url.endsWith("?radix"),24000);
@@ -376,6 +605,8 @@ async function runProbe(url,phase) {
       await check("Troca para Descrição respeitada no acompanhamento",()=>results.items.every(f=>!f.button || !f.name.includes("OVERCOME")),13000);
       log("DESCRICAO_PRESERVADA");
       await check("Galeria atualizada ao navegar",()=>results?.automatic && results.url.endsWith("?outra"),16000);
+      await check("Anexo recebido antes da primeira leitura da página",()=>results.items.some(f=>
+        f.url.endsWith("/inicio-da-rede") && f.name==="precoce.xlsx" && f.kind==="document"),6000);
       log("ALTERAR");
       await check("Atualização após expandir uma imagem",()=>results.items.some(f=>f.name==="original-2000x1500.svg"),18000);
       await check("Resposta sem extensão reconhecida pelo MIME",()=>results.items.some(f=>f.url.endsWith("/arquivo")&&f.ext==="pdf"&&f.kind==="document"),12000);

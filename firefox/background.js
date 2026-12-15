@@ -11,84 +11,129 @@ let currentScan;
 let sourceTab;
 let connected = false;
 let following = false;
-let followTimer;
+const followGrants=new Set();
+let followTimer, followBusy=false, followAgain=false;
 let generation = 0;
 const origins = ["http://*/*", "https://*/*"];
 
 let watched = -1, dirtyTimer;
-const responses = new Map();
+const {Inventory,rank}=globalThis.__deLimits;
+const responses=new Inventory(900);
 function trackTab(id) {
+  if (following) generation++;
   if (watched !== id && watched >= 0) browser.tabs.sendMessage(watched,{type:"unwatch"}).catch(()=>{});
   watched=id;
   responses.clear();
+  documents.clear();
   clearTimeout(dirtyTimer);
   dirtyTimer=null;
 }
 function changed(id) {
-  if (dirtyTimer || !following || watched!==id) return;
+  if (dirtyTimer || !watching() || watched!==id) return;
   dirtyTimer=setTimeout(()=>{
     dirtyTimer=null;
     if (following && watched===id) schedule();
-  },950);
+    else if (playback?.state==="watching" && playback.tab===id) refreshPlayback(playback);
+  },following?500:250);
 }
-const mimeTypes = {
-  "application/pdf":["document","pdf"], "application/zip":["archive","zip"],
-  "application/x-7z-compressed":["archive","7z"], "application/epub+zip":["document","epub"],
-  "application/wasm":["script","wasm"], "text/vtt":["subtitle","vtt"], "application/x-subrip":["subtitle","srt"],
-  "text/css":["style","css"], "text/javascript":["script","js"], "application/javascript":["script","js"],
-  "text/csv":["document","csv"], "application/vnd.ms-fontobject":["font","eot"],
-  "application/font-woff":["font","woff"], "application/ttml+xml":["subtitle","ttml"]
-};
+const {classifyResponse,html}=globalThis.__deFiles;
 function observe(r) {
-  if (!following || !connected || r.incognito || r.tabId!==watched || r.method!=="GET" ||
-    ![200,206].includes(r.statusCode) || r.url.length>8192 || responses.size>=900 || responses.has(r.url)) return;
-  // Only retain file metadata. Neither full headers nor request bodies cross the native bridge.
-  const header=name=>r.responseHeaders?.find(h=>h.name.toLowerCase()===name)?.value||"";
-  const type=header("content-type").split(";")[0].trim().toLowerCase();
-  const disposition=header("content-disposition");
-  const stream=/(?:mpegurl|dash\+xml)/.test(type) || /\.(?:mpd|m3u8)(?:[?#]|$)/i.test(r.url);
-  if (/^https?:\/\/(?:[^/]+\.)?googlevideo\.com\/|\/videoplayback\b|\.(?:m4s|ts|cmfv|cmfa|key)(?:[?#]|$)/i.test(r.url) ||
-    /(?:mp2t|iso\.segment)/i.test(type)) return;
-  let attachment=disposition.match(/filename\*\s*=\s*UTF-8''([^;]+)/i)?.[1];
-  if (attachment) { try {attachment=decodeURIComponent(attachment);} catch {attachment="";} }
-  else attachment=disposition.match(/filename\s*=\s*"?([^";]+)/i)?.[1]||"";
-  let [kind,ext]=mimeTypes[type]||[];
-  const [prefix,sub]=type.split("/");
-  if (["audio","image","video","font"].includes(prefix)) {
-    kind=prefix;
-    ext=({"svg+xml":"svg",jpeg:"jpg",mpeg:prefix==="audio"?"mp3":"mpeg","x-icon":"ico","x-m4a":"m4a",quicktime:"mov","x-matroska":"mkv"})[sub] || sub;
-    if (kind==="audio" && ext==="mp4") ext="m4a";
-    if (!/^[a-z0-9]{1,8}$/.test(ext)) ext="";
+  if (r.tabId!==watched || !connected || !watching() || r.incognito || r.method!=="GET" || r.url.length>8192) return;
+  const frameId=r.frameId??0, doc=documents.get(frameId);
+  if (doc) {
+    if (doc.id && r.documentId && doc.id!==r.documentId ||
+        r.documentUrl && r.documentUrl.split("#",1)[0]!==doc.url.split("#",1)[0]) return;
+  } else if (!r.documentId || !/^https?:\/\//.test(r.documentUrl) || r.documentUrl.length>8192 ||
+      r.type==="main_frame" || r.type==="sub_frame") return;
+  const key=frameId+"|"+r.url;
+  // During navigation only Firefox knows the document identity. Keep metadata
+  // provisional until the isolated scan confirms both its UUID and route.
+  const stamp=doc ? {documentKey:doc.key} : {earlyId:r.documentId,earlyUrl:r.documentUrl};
+  if (r.statusCode===401 || r.statusCode===403) {
+    if (doc && currentScan?.players?.some(p=>p.frameId===frameId && p.sources.includes(r.url))) {
+      responses.put(key,{url:r.url,status:r.statusCode,frameId,documentKey:doc.key},7);
+      changed(r.tabId);
+    }
+    return;
   }
-  if (!kind && !stream && !attachment && !/^attachment/i.test(disposition)) return;
-  responses.set(r.url,{url:r.url,kind,ext,attachment:attachment.slice(0,200),stream});
-  if (stream || kind==="video" || kind==="audio" || attachment || r.type==="xmlhttprequest") changed(r.tabId);
+  if (![200,206].includes(r.statusCode)) return;
+  // Retain only normalized metadata, no raw headers or response bodies.
+  const header=name=>r.responseHeaders?.find(h=>h.name.toLowerCase()===name)?.value||"";
+  const mime=header("content-type"),disposition=header("content-disposition");
+  const record=classifyResponse({url:r.url,mime,disposition});
+  const prior=responses.get(key);
+  if (!record) {
+    const htmlPage=html(mime) && !["main_frame","sub_frame"].includes(r.type);
+    if (htmlPage || disposition && /filename/i.test(disposition) || /(?:mp2t|iso\.segment)/i.test(mime)) {
+      if (!prior?.rejected && responses.put(key,{url:r.url,rejected:true,frameId,...stamp},prior?7:1) && doc) changed(r.tabId);
+    }
+    return;
+  }
+  const {kind,ext,stream,filename:attachment}=record;
+  if (prior?.stream && !stream || prior?.kind===kind && prior.ext===ext && prior.attachment===attachment && prior.stream===stream) return;
+  const active=(stream || kind==="video") && currentScan?.players?.some(p=>p.frameId===frameId && p.playing && p.sources.includes(r.url));
+  if (!responses.put(key,{url:r.url,kind,ext,attachment:attachment.slice(0,200),stream,frameId,...stamp},
+    Math.max(rank(kind,attachment,stream,active),responses.sizes.get(key)?.rank||0))) return;
+  if (doc && (stream || kind==="video" || kind==="audio" || attachment || ["document","archive","subtitle"].includes(kind) || following && r.type==="xmlhttprequest")) changed(r.tabId);
 }
 browser.webRequest.onResponseStarted.addListener(observe,{urls:origins},["responseHeaders"]);
 function collect(frames) {
   const top=frames.find(frame=>frame.frameId===0)?.result;
   if (!top?.items) throw new Error("Sem acesso à página principal");
-  const data={...top,items:[]}, urls=new Set(), streams=new Set();
-  let budget=9800000;
+  const limits={items:0,sources:0,responses:responses.dropped};
+  const data={...top,limits,items:[],players:[],actions:[]};
+  // Reserve room for the delayed lesson panel before publishing remote indices.
+  const reserve=lessonPage(top.url)?Math.max(0,250-top.items.filter(f=>f.material).length):0;
+  const items=new Inventory(4000-reserve,9800000), streams=new Inventory(20), players=new Inventory(32);
+  const loaded=new Set(frames.filter(f=>f.frameId && f.result?.players?.some(p=>p.access==="full")).map(f=>f.result.url));
+  const encoder=new TextEncoder();
   for (const {result:r,frameId} of frames.sort((a,b)=>a.frameId-b.frameId)) {
     if (!r?.items) continue;
     data.blocked=Math.max(data.blocked,r.blocked);
     data.hotmart||=r.hotmart;
     data.limited||=r.limited;
     data.protectedMedia||=r.protectedMedia;
-    for (const url of r.streams) if (streams.size<20) streams.add(url);
+    limits.items+=r.limits?.items||0;
+    limits.sources+=r.limits?.sources||0;
+    for (const action of r.actions||[]) if (data.actions.length<24) {
+      data.actions.push({...action,frameId,documentKey:r.documentKey});
+    }
+    const playing=new Set();
+    // A same-URL navigation inside an iframe can keep the frame ID while
+    // restarting its element counter. Scope that counter to the document.
+    const prefix=frameId && r.documentKey ? frameId+"-"+r.documentKey.slice(-12)+"-" : frameId+"-";
+    for (const p of r.players || []) {
+      if (p.access==="partial" && p.sources.some(s=>loaded.has(s))) continue;
+      const sources=p.sources.slice();
+      if (frameId && p.access==="full" && r.players.length===1 && !sources.includes(r.url)) sources.push(r.url);
+      const id=prefix+p.id;
+      if (p.playing) for (const s of sources) playing.add(s);
+      players.put(id,{...p,id,frameId,sources},p.protection==="indicated"?7:p.playing?6:p.access==="full"?5:1);
+    }
+    for (const [i,url] of r.streams.entries()) {
+      const level=playing.has(url)?7:r.streamRanks?.[i]??2;
+      streams.put(url,url,level);
+    }
     for (const f of r.items) {
+      if (frameId && f.kind==="page") continue;
       const key=f.button ? "material:"+f.actionId : f.url;
-      if (urls.has(key) || (frameId && f.kind==="page")) continue;
-      budget-=JSON.stringify(f).length;
-      if (data.items.length>=4000 || budget<0) { data.limited=true; break; }
-      urls.add(key);
-      if (f.button) f.frameId=frameId;
+      const level=rank(f.kind,f.material || f.source==="Anexo",false,playing.has(f.url));
+      if (items.has(key) && items.sizes.get(key).rank>=level) continue;
+      if (!items.room(level)) {items.dropped++;continue;}
+      f.frameId=frameId;
+      if (f.playerId) f.playerId=prefix+f.playerId;
       f.family=frameId+"-"+f.family;
-      data.items.push(f);
+      const raw=JSON.stringify(f);
+      items.put(key,f,level,/[\u0080-\uffff]/.test(raw)?encoder.encode(raw).length:raw.length);
     }
   }
-  data.streams=Array.from(streams);
+  delete data.streamRanks;
+  data.items=Array.from(items.values());
+  data.players=Array.from(players.values());
+  data.streams=streams.prioritizedKeys();
+  limits.items+=items.dropped;
+  limits.sources+=streams.dropped+players.dropped;
+  data.limited||=Object.values(limits).some(Boolean);
   return data;
 }
 
@@ -103,51 +148,100 @@ async function requestMaterial(tabId,entry) {
   throw new Error("A aula ou o botão mudou. Abra Materiais na aba original do Firefox e pressione Alt + Shift + D novamente.");
 }
 
-function stopFollowing(remove = true) {
-  const wasEnabled = following;
+function stopFollowing() {
+  if (!following) return;
   following = false;
   trackTab(-1);
   generation++;
   clearTimeout(followTimer);
+  followTimer=null;
+  followAgain=false;
   if (connected && port) port.postMessage({type: "follow", active: false});
-  if (wasEnabled && remove) browser.permissions.remove({origins}).catch(() => {});
+  if (followGrants.size) browser.permissions.remove({origins:[...followGrants]}).catch(()=>{});
+  followGrants.clear();
 }
 
 function schedule() {
-  if (!connected || !following) return;
-  const token = ++generation;
-  clearTimeout(followTimer);
+  if (!connected || !following || followTimer!=null) return;
+  if (followBusy) {followAgain=true;return;}
+  // Keep the original deadline under continuous DOM and network activity.
+  // Coalesce updates that arrive during a scan into one trailing read.
   followTimer = setTimeout(async () => {
-    const [tab] = await browser.tabs.query({active: true, lastFocusedWindow: true});
-    if (token !== generation || !following || !connected || !tab || tab.incognito ||
-        tab.status !== "complete" || !/^https?:\/\//.test(tab.url)) return;
-    if (watched!==tab.id) trackTab(tab.id);
-    await analyze(tab, true);
+    followTimer=null;
+    followBusy=true;
+    const token=generation;
+    try {
+      const [tab] = await browser.tabs.query({active:true,lastFocusedWindow:true}).catch(()=>[]);
+      if (token!==generation || !following || !connected || !tab || tab.incognito ||
+          tab.status!=="complete" || !/^https?:\/\//.test(tab.url)) return;
+      if (watched!==tab.id) trackTab(tab.id);
+      await analyze(tab,true);
+    } finally {
+      followBusy=false;
+      if (followAgain) {followAgain=false;schedule();}
+    }
   }, 700);
 }
 
 browser.runtime.onMessage.addListener((msg, sender) => {
+  if (fromDialog(sender,playback)) {
+    if (msg.type==="playbackOrigins") return Promise.resolve(playback.origins);
+    if (msg.type==="playbackDecision") return handlePermission(playback,msg.ok===true);
+  }
+  if (msg.type==="watchMode" && sender.tab && watched===sender.tab.id)
+    return Promise.resolve(following?"follow":"playback");
   if (msg.type==="changed" && sender.tab) {
-    const ok=following && watched===sender.tab.id && sender.tab.active;
+    const doc=documents.get(sender.frameId||0);
+    const ok=watching() && watched===sender.tab.id && sender.tab.active && doc?.key===msg.documentKey;
+    if (ok && playback && !sender.frameId && msg.url!==playback.url) {
+      stopPlayback("changed");
+      return Promise.resolve(false);
+    }
     if (ok) changed(watched);
     return Promise.resolve(ok);
   }
   if (msg.type !== "follow" || sender.url !== browser.runtime.getURL("acompanhar.html")) return;
   return browser.permissions.contains({origins}).then(ok => {
     if (!ok) throw new Error("Permissão ausente");
+    stopPlayback();
+    for (const origin of origins) if (msg.added?.includes(origin)) followGrants.add(origin);
     following = true;
     send({type: "follow", active: true}, !connected);
     schedule();
     return true;
   });
 });
-browser.permissions.onRemoved.addListener(change => {
-  if (following && change.origins?.length) stopFollowing(false);
+browser.permissions.onRemoved.addListener(async change => {
+  if (!change.origins?.length) return;
+  const p=playback;
+  const required=following ? origins : p?.state==="watching" && (p.required || p.origins);
+  if (!required?.length || await browser.permissions.contains({origins:required}).catch(()=>false)) return;
+  if (p ? p!==playback : !following) return;
+  const id=currentScan?.scanId;
+  forgetScan();
+  if (id && connected && port) port.postMessage({type:"expired",scanId:id});
+});
+function expireContext(id) {
+  if (sourceTab!==id || !currentScan) return;
+  const {scanId}=currentScan;
+  currentScan=null;
+  sourceTab=undefined;
+  if (connected && port) port.postMessage({type:"expired",scanId});
+}
+browser.tabs.onRemoved.addListener(id=>{
+  if (playback?.dialog===id) stopPlayback("denied");
+  if (playback?.tab===id) stopPlayback("changed");
+  if (watched===id) trackTab(-1);
+  expireContext(id);
 });
 browser.tabs.onActivated.addListener(({tabId})=>{
+  if (playback && tabId!==playback.tab &&
+      !(playback.state==="permission" && (playback.dialog===undefined || tabId===playback.dialog))) stopPlayback("changed");
   if (following) {trackTab(tabId); schedule();}
 });
 browser.tabs.onUpdated.addListener((_id, change, tab) => {
+  if (playback?.tab===tab.id && (change.status==="loading" || change.url && change.url!==playback.url)) stopPlayback("changed");
+  if (change.status==="loading" || change.url && change.url!==currentScan?.url) expireContext(tab.id);
   if (following && tab.active && (change.status==="loading" || change.url)) trackTab(tab.id);
   if (following && tab.active && (change.status === "complete" || change.url)) schedule();
 });
@@ -159,6 +253,17 @@ function badge(text, title, color = "#ce3b08") {
   browser.action.setBadgeBackgroundColor({ color });
   browser.action.setBadgeText({ text });
   browser.action.setTitle({ title });
+}
+
+function forgetScan() {
+  const tab=sourceTab, key=currentScan?.documentKey;
+  generation++;
+  stopPlayback();
+  stopFollowing();
+  currentScan=null;
+  sourceTab=undefined;
+  // Drop references to export controls and lesson buttons in the source tab.
+  if (tab!==undefined && key) browser.tabs.sendMessage(tab,{type:"forgetScan",documentKey:key}).catch(()=>{});
 }
 
 function connect() {
@@ -176,14 +281,24 @@ function connect() {
         if (following) schedule();
         return;
       }
+      if (msg.cmd==="observePlayback") {
+        if (msg.active) await requestPlayback(msg.scanId).catch(e=>{stopPlayback("changed");throw e;});
+        else if (playback?.scanId===msg.scanId) stopPlayback();
+        return;
+      }
       if (msg.cmd === "follow") {
+        if (msg.active) stopPlayback();
         if (msg.active) await browser.runtime.openOptionsPage();
         else stopFollowing();
         return;
       }
+      if (msg.cmd==="forget") {
+        if (msg.scanId && msg.scanId===currentScan?.scanId) forgetScan();
+        return;
+      }
       if (msg.cmd === "off") {
         connected = false;
-        stopFollowing();
+        forgetScan();
         link.disconnect();
         port = null;
         return;
@@ -208,10 +323,24 @@ function connect() {
         await analyze(tab);
         return;
       }
+      if (msg.cmd==="showAction") {
+        const scan=currentScan, tabId=sourceTab;
+        if (!scan || scan.scanId!==msg.scanId || (scan.revision||0)!==(msg.revision||0)) throw new Error("A página mudou. Atualize a análise.");
+        const action=scan.actions?.[msg.index];
+        const tab=await browser.tabs.get(tabId).catch(()=>null);
+        if (!action || !tab || tab.incognito || tab.url!==scan.url || scan!==currentScan)
+          throw new Error("A página original não está disponível.");
+        await browser.tabs.update(tabId,{active:true});
+        if (currentScan!==scan || !await browser.tabs.sendMessage(tabId,{type:"showControl",id:action.id,
+          documentKey:action.documentKey},{frameId:action.frameId}).catch(()=>false))
+          throw new Error("O botão mudou. Atualize a análise no Firefox.");
+        await browser.windows.update(tab.windowId,{focused:true});
+        return;
+      }
       if (msg.cmd === "download") {
         const scan = currentScan;
         const tabId = sourceTab;
-        if (!scan || scan.scanId !== msg.scanId || !Array.isArray(msg.indexes)) {
+        if (!scan || scan.scanId !== msg.scanId || (scan.revision||0)!==(msg.revision||0) || !Array.isArray(msg.indexes)) {
           throw new Error("Analise a aba novamente para baixar este arquivo.");
         }
         // Keep the browser's own session, filename handling and safety checks.
@@ -242,7 +371,7 @@ function connect() {
       else if (msg.cmd === "show") await browser.downloads.show(id);
       await refresh(id);
     } catch (e) {
-      if (link === port) link.postMessage({type: "error", message: String(e.message).slice(0, 320)});
+      if (link === port) link.postMessage({type: "error", playback:msg.cmd==="observePlayback",message: String(e.message).slice(0, 320)});
     }
   });
   link.onDisconnect.addListener(() => {
@@ -250,9 +379,7 @@ function connect() {
     port = null;
     const wasConnected = connected;
     connected = false;
-    stopFollowing();
-    currentScan = null;
-    sourceTab = undefined;
+    forgetScan();
     if (!wasConnected && link.error) {
       badge("!", "Abra o Download Everything no Windows e tente novamente.", "#ba4633");
     }
@@ -273,9 +400,10 @@ function send(message, wake = false) {
 // Only append newly visible attachment rows to the exact scan that requested
 // them. Never replay the whole page or invalidate earlier browser indices.
 async function finishLesson(tabId,scan,task) {
+  const matches=()=>currentScan?.scanId===scan.scanId && currentScan.documentKey===scan.documentKey &&
+    currentScan.url===scan.url && sourceTab===tabId && port;
   const state=await task;
-  if (currentScan!==scan || sourceTab!==tabId || !port) return;
-  const offset=scan.items.length;
+  if (!matches()) return;
   let rows=[];
   if (["ready","opened","waiting","unchanged"].includes(state.state)) {
     const [frame]=await browser.scripting.executeScript({
@@ -287,7 +415,9 @@ async function finishLesson(tabId,scan,task) {
     if (!Array.isArray(frame?.result)) state.state="changed";
     else rows=frame.result;
   }
-  if (currentScan!==scan || sourceTab!==tabId || !port) return;
+  if (!matches()) return;
+  scan=currentScan;
+  const offset=scan.items.length;
   const seen=new Set(scan.items.filter(f=>f.material).map(f=>f.button ? f.actionId : f.url));
   for (const file of rows) {
     const key=file.button ? file.actionId : file.url;
@@ -298,16 +428,16 @@ async function finishLesson(tabId,scan,task) {
   }
   scan.lessonPanel=state;
   const n=scan.items.length;
-  send({type:"lateMaterials",url:scan.url,scanId:scan.scanId,offset,lessonPanel:state,items:scan.items.slice(offset)});
+  send({type:"lateMaterials",url:scan.url,scanId:scan.scanId,revision:scan.revision||0,offset,lessonPanel:state,items:scan.items.slice(offset)});
   badge(n>999?"999+":String(n),"Analisar esta página • Download Everything");
 }
 
 async function analyze(tab, automatic = false) {
   if (tab.incognito) return;
+  if (!automatic) stopPlayback();
   const token = ++generation;
   badge("…", "Analisando a página");
   try {
-    const target={tabId:tab.id,allFrames:following};
     let lessonPanel, panelTask;
     const page=tab.url || (await browser.tabs.get(tab.id)).url;
     if (lessonPage(page)) {
@@ -321,13 +451,7 @@ async function analyze(tab, automatic = false) {
         return lessonPanel;
       });
     }
-    if (following && watched===tab.id) {
-      await browser.scripting.executeScript({target,files:["watch.js"]});
-      if (responses.size) await browser.scripting.executeScript({
-        target:{tabId:tab.id},func:entries=>{ globalThis.__deResponseTypes=entries; },args:[Array.from(responses.values())]
-      });
-    }
-    const frames=await browser.scripting.executeScript({target,files:["materials.js","scan.js"]});
+    const frames=await inspectFrames(tab.id,following && watched===tab.id);
     if (token !== generation || (automatic && (!following || !connected || watched!==tab.id))) return;
     const content=collect(frames);
     if (lessonPage(content.url)) {
@@ -336,11 +460,7 @@ async function analyze(tab, automatic = false) {
           currentScan.lessonPanel && currentScan.items.some(i=>i.material)===content.items.some(i=>i.material))
         content.lessonPanel=currentScan.lessonPanel;
     }
-    if (!automatic || sourceTab!==tab.id || currentScan?.url!==content.url || currentScan?.title!==content.title ||
-        JSON.stringify(currentScan.lessonPanel)!==JSON.stringify(content.lessonPanel) ||
-        currentScan.blocked!==content.blocked || currentScan.hotmart!==content.hotmart ||
-        currentScan.protectedMedia!==content.protectedMedia || JSON.stringify(currentScan.streams)!==JSON.stringify(content.streams) ||
-        JSON.stringify(currentScan.items)!==JSON.stringify(content.items)) {
+    if (!automatic || sourceTab!==tab.id || different(content)) {
       currentScan = {...content, scanId: crypto.randomUUID(), type: "scan", automatic};
       sourceTab=tab.id;
       send(currentScan, !automatic);

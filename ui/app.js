@@ -199,7 +199,13 @@ function changePage(next,kind=category) {
   if (page==="downloads") renderJobs();
   if (page!=="explore") $("toast").hidden=true;
 }
+function finishReader() {
+  if (results?.readerActive) send("finishReader",{selectionId:results.selectionId});
+}
+$("finishReader").onclick=finishReader;
+$("useFirefox").onclick=()=>$("connect").click();
 function openHome() {
+  finishReader();
   if (!busy && !entering) $("url").value="";
   entering=true;
   loading(busy);
@@ -330,20 +336,105 @@ $("fileChip").onclick=$("clearFilters").onclick=()=>resetFilters();
 $("filter").oninput=()=>{ if ($("filter").value) searchField("file",true); render(); };
 $("format").onchange=$("scope").onchange=()=>render();
 
-$("expandPage").onclick = () => {
-  if (results?.canExpand) send("expand",{selectionId:results.selectionId});
+const checkedPages=()=>[...$("sitePages").querySelectorAll(":checked")].map(i=>i.value);
+function updateChoices() {
+  const total=checkedPages().length;
+  for (const input of $("sitePages").querySelectorAll("input")) input.disabled=!input.checked && total>=5;
+  $("siteCount").textContent=total+" de 5";
+  $("startSite").disabled=!total || !$("siteMin").validity.valid;
+  $("startSite").textContent=total ? "Buscar em "+total+(total===1?" página":" páginas") : "Buscar nas páginas";
+}
+$("sitePages").onchange=$("siteMin").oninput=updateChoices;
+$("expandPage").onclick=()=>{
+  if (!results || results.expired) return;
+  const {selectionId,sitePreview:preview}=results;
+  if ($("expandPage").getAttribute("aria-busy")==="true") {
+    send("stopExpand",{selectionId});
+    return;
+  }
+  if (!preview?.pages.length) {
+    if (results.canExpand) send("expand",{selectionId});
+    return;
+  }
+  $("siteDomain").textContent=new URL(results.url).host;
+  $("currentPage").hidden=!results.canExpand;
+  $("sitePages").replaceChildren(...preview.pages.map(page=>{
+    const url=new URL(page), label=el("label","check"), box=el("input");
+    box.type="checkbox";
+    box.value=page;
+    label.title=page;
+    label.append(box,el("span","",url.pathname+url.search));
+    return label;
+  }));
+  $("siteExcluded").textContent=[preview.external && "Outros sites ("+preview.external+")",
+    preview.restricted && "Links restritos ou ações ("+preview.restricted+")",
+    preview.truncated && "Limite de links atingido"].filter(Boolean).join(" · ");
+  $("siteExcluded").hidden=!$("siteExcluded").textContent;
+  updateChoices();
+  $("siteSearch").showModal();
 };
-function expansion(active) {
+$("currentPage").onclick=()=>{
+  $("siteSearch").close();
+  $("siteNotice").hidden=true;
+  send("expand",{selectionId:results.selectionId});
+};
+$("startSite").onclick=()=>{
+  const kind=$("siteKind").value,selectedUrls=checkedPages();
+  if (!selectedUrls.length || selectedUrls.length>5 || !$("siteMin").reportValidity()) return;
+  $("siteSearch").close();
+  send("expand",{selectionId:results.selectionId,scope:{pageLimit:5,depth:1,selectedUrls,
+    kinds:kind?[kind]:[],minBytes:1024*Number($("siteMin").value),includeUnknown:$("unknownSize").checked}});
+};
+$("hideSite").onclick=()=>{$("siteNotice").hidden=true;};
+$("showExtra").onclick=()=>{
+  $("siteNotice").hidden=true;
+  $("filter").value=$("format").value="";
+  searchField("file",false);
+  $("scope").value="expanded";
+  changePage("explore","");
+};
+function siteProgress(msg) {
+  if (!results || results.selectionId!==msg.selectionId || !results.siteSearch) return;
+  const p=msg.progress;
+  results.siteSearch.added+=msg.items.length;
+  if (msg.items.length) {
+    results.items.push(...msg.items);
+    describeResults();
+    if (page==="explore") render(true);
+  }
+  const n=results.siteSearch.added;
+  $("siteReport").textContent=[(msg.done?"Busca encerrada":"Buscando")+" · "+p.visited+"/"+p.total+
+    " páginas · "+(n===1?"1 arquivo novo":n+" arquivos novos"),
+    p.redirects && "redirecionamentos ignorados ("+p.redirects+")",
+    p.restricted && "acesso restrito ("+p.restricted+")",
+    p.failed && "falhas de leitura ("+p.failed+")",p.limited && "limite de leitura atingido"].filter(Boolean).join(" · ");
+  $("showExtra").hidden=!n;
+  if (msg.done) {
+    delete results.siteSearch;
+    expansion(false);
+  }
+}
+function expansion(active,site=false) {
+  if (site && active) {
+    results.siteSearch={added:0};
+    $("siteReport").textContent="Buscando nas páginas escolhidas…";
+    $("siteNotice").hidden=false;
+    $("showExtra").hidden=true;
+  } else if (!active && results?.siteSearch) {
+    $("siteReport").textContent="Busca cancelada. Os arquivos já encontrados foram mantidos.";
+    delete results.siteSearch;
+  }
   const button=$("expandPage");
-  button.hidden=!results?.canExpand || results.protectedMedia || results.hotmart;
+  button.hidden=!(results?.canExpand || results?.sitePreview?.pages.length) ||
+    results.expired || results.protectedMedia || results.hotmart;
   button.setAttribute("aria-busy",String(active));
   button.title=active ? "Cancelar busca ampliada" :
-    "Procurar galerias, vídeos e áudios públicos nesta página. A busca interrompe o acompanhamento da aba.";
+    "Procurar arquivos públicos nesta página ou em páginas vinculadas. A busca pausa o acompanhamento da aba.";
   button.replaceChildren(icon(active?"loader-circle":"scan-search"),el("span","",active?"Cancelar busca":"Buscar mais"));
   button.setAttribute("aria-label",active?"Cancelar busca":"Buscar mais");
 }
 const sections = {
-  material:["Materiais da aula","file-text"],
+  material:["Materiais da aula","file-text"],actions:["Gerados no site","file-text"],
   video:["Vídeos","video"], audio:["Áudios","audio-lines"], image:["Imagens","image"],
   banner:["Banners e fundos","wallpaper"], document:["Documentos","file-text"], archive:["Compactados","archive"],
   subtitle:["Legendas","file-text"], other:["Outros arquivos","file-box"],
@@ -358,16 +449,26 @@ function bucket(section) {
   if (section==="thumb" || section==="icon") return "image";
   return secondary.includes(section) ? "technical" : section;
 }
-function identity(file) { return file.button ? "material:"+file.name+"|"+file.sizeLabel : file.url + "|" + (file.format || ""); }
+function identity(file) {
+  // Two lesson buttons can share every visible field. A legacy button with
+  // no opaque ID is intentionally not matched across distinct snapshots.
+  if (file.button) return file.actionId ? "material:"+file.actionId : file;
+  return file.url + "|" + (file.format || "");
+}
 function pixels(f) {
   if (f.width || f.height) return (f.width || f.height*1.6)*(f.height || f.width*.75);
   return f.original ? Number.MAX_SAFE_INTEGER : 0;
+}
+function unresolved() {
+  const ready=new Set(results.items.filter(f=>f.kind==="video").map(f=>f.playerId));
+  return (results.players||[]).filter(p=>!ready.has(p.id));
 }
 function regroup() {
   const map = new Map();
   byIndex = new Map();
   results?.items.forEach((f,i) => {
-    const key = f.kind + ":" + (f.family || "single-"+i);
+    const player=f.kind==="video" && f.playerId;
+    const key = f.kind + ":" + (player ? "bound-"+player : (f.family || "single-"+i));
     if (!map.has(key)) map.set(key,{indexes:[],key});
     const group = map.get(key);
     group.indexes.push(i);
@@ -392,7 +493,7 @@ function regroup() {
     if (!sections[g.section]) g.section="other";
   }
   for (const key of Object.keys(kinds)) {
-    $("count-"+key).textContent = results ? families.filter(g=>bucket(g.section)===key).length : "";
+    $("count-"+key).textContent = results ? families.filter(g=>bucket(g.section)===key).length+(key==="video"?unresolved().length:0) : "";
   }
 }
 $("hotmartHelp").onclick=()=>$("hotmartOptions").showModal();
@@ -445,13 +546,43 @@ function showLessonStatus() {
   $("lessonMessage").textContent=amount>0 ? "Encontrei "+amount+" de "+count(expected)+" em Materiais." :
     hints[state] || "O Firefox não conseguiu verificar a seção Materiais desta aula.";
 }
+$("diagnosticButton").onclick=()=>send("diagnostic",{selectionId:results.selectionId});
+$("copyDiagnostic").onclick=()=>{
+  send("copyDiagnostic",{selectionId:results.selectionId,player:$("diagnostic").selectedPlayer});
+  $("diagnostic").close();
+};
+$("observePlayback").onclick=()=>send("observePlayback",{
+  active:!["watching","permission"].includes(results.playback),selectionId:results.selectionId
+});
+function playbackControl() {
+  const button=$("observePlayback"),state=results.playback;
+  button.hidden=!!results.context || !!results.expired || !results.browser || !settings.connected || settings.following || settings.version!==settings.firefoxVersion;
+  const active=state==="watching" || state==="permission";
+  const title=active?"Parar detecção":"Detectar ao reproduzir";
+  button.setAttribute("aria-pressed",String(active));
+  button.setAttribute("aria-label",title);
+  button.title=active?title:"Observar só esta aba por 20 segundos";
+  button.replaceChildren(icon(active?"square":"video"),el("span","",title));
+  return ({
+    watching:"Observando esta aba por até 20 segundos. Dê play no Firefox se o vídeo estiver pausado.",
+    permission:"Confirme no Firefox o acesso ao site do player.",
+    changed:"A aba ou a aula mudou. Use Alt + Shift + D para analisar a página atual.",
+    denied:"O acesso ao player não foi autorizado. Os arquivos já encontrados continuam disponíveis.",
+    finished:"Leitura da reprodução concluída."
+  })[state];
+}
 function showMediaStatus() {
+  const playbackMessage=playbackControl();
+  $("finishReader").hidden=!results.readerActive;
+  $("useFirefox").hidden=!results.login || results.browser;
   showLessonStatus();
   const {browser,hotmart,protectedMedia,blocked,items,searching,videoMessage}=results;
-  const unavailable=hotmart && !items.some(i=>i.kind==="video");
-  const showHelp=hotmart && (protectedMedia || (unavailable && !searching));
+  const unavailable=hotmart && !items.some(i=>i.kind==="video") && !(browser && results.players?.length);
+  const detailed=results.players?.length;
+  $("diagnosticButton").hidden=!(detailed || results.limited || blocked || results.hotmart || videoMessage);
+  const showHelp=hotmart && !detailed && (protectedMedia || (unavailable && !searching));
   let message=searching ? "Buscando qualidades de vídeo e áudio…" : videoMessage;
-  if (hotmart && protectedMedia) {
+  if (hotmart && protectedMedia && !detailed) {
     message="Hotmart · O player sinalizou proteção por DRM. A aula protegida não está disponível como arquivo para baixar aqui.";
   } else if (unavailable && !searching && !message) {
     if (!browser) message="Hotmart · O link manual não usa sua sessão do Firefox. Analise a aba da aula pela extensão.";
@@ -461,6 +592,9 @@ function showMediaStatus() {
     else if (blocked) message="Hotmart · Acompanhando a aba. O player usa um endereço temporário e nenhum arquivo de vídeo foi identificado.";
     else message="Hotmart · Acompanhando a aba. Nenhum vídeo direto encontrado até agora. Se a aula estiver pausada, inicie a reprodução.";
   }
+  if (detailed && browser && !searching && !videoMessage) message="";
+  if (playbackMessage && (!protectedMedia || detailed) && (!searching || results.playback==="permission")) message=playbackMessage;
+  if (results.login && !browser) message="Esta página pede login. Abra a página no Firefox e pressione Alt + Shift + D.";
   $("mediaStatus").hidden=!message;
   $("mediaStatus").classList.toggle("protected",!!protectedMedia);
   $("mediaStatusText").textContent=message || "";
@@ -477,11 +611,15 @@ function describeResults() {
   const domain = new URL(url).host;
   $("host").textContent = title?.trim() || domain;
   $("host").title = [title,domain].filter(Boolean).join(" · ");
-  const notes = [count(families.length),items.length>families.length ? items.length+" versões" : "",
-    browser ? "Aba do Firefox" : "Link manual"];
+  const pending=unresolved().length;
+  const detected=pending+families.filter(g=>g.section==="video").length;
+  const summary=pending ? (detected===1?"1 vídeo detectado":detected+" vídeos detectados")+" · "+
+    count(families.length)+(families.length===1?" disponível":" disponíveis") : count(families.length);
+  const notes = [summary,items.length>families.length ? items.length+" versões" : "",
+    results.context==="link"?"Link do Firefox":results.context==="selection"?"Seleção do Firefox":browser ? "Aba do Firefox" : "Link manual"];
   if (results.lessonPanel?.state==="opened" && items.some(i=>i.material)) notes.push("Materiais abertos pela extensão");
   if (limited) notes.push("Limite de análise atingido");
-  if (blocked && !results.hotmart && !searching && !videoMessage && !items.some(i=>i.kind==="video")) notes.push("Mídia sem link direto");
+  if (blocked && !pending && !results.hotmart && !searching && !videoMessage && !items.some(i=>i.kind==="video")) notes.push("Mídia sem link direto");
   $("summary").dataset.source=title?.trim() && title.trim()!==domain ? domain:"";
   $("summary").dataset.notes=notes.filter(Boolean).join("  ·  ");
   $("summary").title = [domain,$("summary").dataset.notes].join(" · ");
@@ -495,11 +633,18 @@ function describeResults() {
   }
 }
 function setResults(msg) {
+  if (msg?.previousSelection) {
+    if (msg.previousSelection!==results?.selectionId || msg.revision<=(results.revision||0)) return;
+    msg.playback=results.playback;
+  }
   lessonBusy(false);
-  const same=msg?.automatic && msg.url===results?.url;
+  const same=msg?.automatic && msg.continuing!==false && !results?.expired && msg.url===results?.url;
+  if (!same || msg.selectionId!==results?.selectionId || !msg.sitePreview?.pages.length) $("siteSearch").close();
+  $("siteNotice").hidden=true;
   const keepQueue=msg?.automatic && page==="downloads";
   const picked=same ? new Set([...chosen].map(i=>identity(results.items[i]))) : new Set();
-  const preferred=same ? [...selectedSize.values()].map(i=>identity(results.items[i])) : [];
+  const preferred=new Set(same ? [...selectedSize.values()].map(i=>identity(results.items[i])) : []);
+  if (msg?.selectionId!==results?.selectionId) $("diagnostic").close();
   if (!msg?.automatic) for (const d of document.querySelectorAll("dialog[open]")) d.close();
   else $("viewer").close();
   chosen.clear();
@@ -516,15 +661,17 @@ function setResults(msg) {
   }
   sideIndex=undefined;
   results=msg;
+  $("results").inert=false;
   entering=!msg;
   if (!same) category="";
   expansion(false);
   if (!msg?.automatic || document.activeElement!==$("url")) $("url").value=msg?.url||"";
   $("toast").hidden=true;
   describeResults();
-  if (same) msg.items.forEach((file,i)=>{
-    if (picked.has(identity(file))) chosen.add(i);
-    if (preferred.includes(identity(file))) selectedSize.set(byIndex.get(i).key,i);
+  if (same && (picked.size || preferred.size)) msg.items.forEach((file,i)=>{
+    const id=identity(file);
+    if (picked.has(id)) chosen.add(i);
+    if (preferred.has(id)) selectedSize.set(byIndex.get(i).key,i);
   });
   loading(false);
   if (keepQueue) return;
@@ -532,12 +679,19 @@ function setResults(msg) {
   else changePage("explore");
 }
 function addFormats(msg) {
-  if (!results || results.selectionId!==msg.selectionId) return;
+  if (!results || results.expired || results.selectionId!==msg.selectionId) return;
+  if (msg.replaceWith) {
+    setResults({...results,automatic:true,continuing:true,selectionId:msg.replaceWith,previousSelection:null,
+      items:msg.items,players:msg.players,searching:msg.searching,protectedMedia:msg.protectedMedia,
+      canExpand:false,sitePreview:null,videoMessage:msg.message});
+    return;
+  }
   results.searching=msg.searching;
+  if (msg.players) results.players=msg.players;
   results.videoMessage=msg.message;
   results.items.push(...msg.items);
   describeResults();
-  if (msg.items.length || !shown.length) render(true);
+  if (msg.items.length || msg.players?.length || !shown.length) render(true);
 }
 function addExtra(msg) {
   if (!results || msg.selectionId!==results.selectionId) return;
@@ -562,6 +716,10 @@ function dimensions(f) {
   return f.original ? "Original" : "";
 }
 function fileInfo(f) {
+  if (f.foundOn) {
+    const page=new URL(f.foundOn);
+    return [f.ext?.toUpperCase(),dimensions(f),f.sizeLabel,page.host+page.pathname+page.search].filter(Boolean).join(" · ");
+  }
   if (f.material) return [f.ext?.toUpperCase(),f.sizeLabel,f.button?"Botão da aula no Firefox":"Material da aula"].filter(Boolean).join(" · ");
   return [f.ext?.toUpperCase(),dimensions(f),f.banner?"Banner":f.source].filter(Boolean).join(" · ");
 }
@@ -603,7 +761,7 @@ function preview(file,target,full=false) {
       "Ao baixar, o Firefox usa o botão da aula. Mantenha a aba Materiais aberta." :
       "Prévia indisponível para este arquivo."));
   }
-  if (!src) { fallback(); return; }
+  if (!src || file.foundOn && !full) { fallback(); return; }
   const media=el(canPlay ? kind : "img");
   if (canPlay) {
     media.controls=true;
@@ -638,7 +796,8 @@ function visibleVersions(g) {
 }
 function activeIndex(g) {
   const choices=visibleVersions(g);
-  return choices.includes(selectedSize.get(g.key)) ? selectedSize.get(g.key) : choices[0];
+  return choices.includes(selectedSize.get(g.key)) ? selectedSize.get(g.key) :
+    choices.find(index=>chosen.has(index)) ?? choices[0];
 }
 function lookup(index) {
   if ($("viewer").open) $("viewer").close();
@@ -719,9 +878,12 @@ function syncInspector() {
   let index;
   if (wideScreen.matches && results) {
     for (const [key,group] of groups) {
-      if (!group.open) continue;
+      // Player and export notices have no selectable files. They must not
+      // suppress the preview for the first real image in the list.
+      if (!group.open || !group.indexes.length) continue;
       if (sideKey===undefined) {
-        if (key==="image" || key==="banner") index=group.indexes[0];
+        const first=group.indexes[0];
+        if ((key==="image" || key==="banner") && !results.items[first].foundOn) index=first;
         break;
       }
       const found=group.indexes.find(i=>byIndex.get(i)?.key===sideKey && results.items[i].kind==="image");
@@ -796,6 +958,7 @@ $("sideDownload").onclick=()=>download([sideIndex]);
 wideScreen.addEventListener("change",()=>syncInspector());
 
 function view(index) {
+  finishReader();
   if (settings.following) send("follow",{active:false});
   previewIndex=index;
   const item=results.items[index];
@@ -827,12 +990,13 @@ function updateSelection() {
   $("allText").textContent="Selecionar todos";
   $("all").setAttribute("aria-label","Selecionar "+count(shown.length)+" do filtro atual");
   $("batch").hidden=!chosen.size;
-  $("save").disabled=!chosen.size;
+  $("save").disabled=!chosen.size || !!results?.expired;
+  if (results?.expired) $("all").disabled=true;
   $("pickedCount").textContent=chosen.size?chosen.size+(chosen.size===1?" selecionado":" selecionados"):"";
   $("gallery").classList.toggle("selecting",!!chosen.size);
   for (const group of groups.values()) {
     mark(group.check,group.indexes);
-    group.counter.textContent=group.indexes.length;
+    group.counter.textContent=group.indexes.length+group.observed;
   }
   document.querySelectorAll("#results .select input").forEach(input=>{
     input.checked=chosen.has(Number(input.dataset.index));
@@ -896,7 +1060,44 @@ function foldLabel() {
   $("fold").replaceChildren(icon(any?"chevrons-up":"chevrons-down"));
   $("fold").onclick=()=>{for (const g of groups.values()) g.toggle(!any,false,true);foldLabel();syncInspector();};
 }
-function groupNode(key,indexes,autoOpen,keep) {
+function playerStatus(p) {
+  if (p.protection==="indicated" || p.outcome==="protectedSignal") return "O player sinalizou proteção. Use as opções da plataforma.";
+  if (p.protection==="uncertain") return "Não foi possível confirmar a origem do vídeo.";
+  if (p.access==="denied" || p.outcome==="accessDenied") return "Acesso recusado pelo site. Verifique as opções no player.";
+  const outcome=({
+    timedOut:"O tempo de consulta acabou. Atualize a análise para tentar de novo.",
+    toolUnavailable:"Componente de vídeo ausente. Confira a instalação.",
+    unsupported:"Formato ou transmissão ao vivo sem suporte para download.",
+    unknown:"Não foi possível confirmar uma qualidade disponível para este vídeo."
+  })[p.outcome];
+  if (outcome) return outcome;
+  if (p.access==="partial") return "Acesso parcial ao player. Ainda não foi possível verificar a reprodução.";
+  if (results.searching) return "Procurando as qualidades disponíveis…";
+  return (p.playing?"Em reprodução · ":"")+(p.temporary?"Endereço temporário, sem arquivo direto.":"Nenhum arquivo de vídeo disponível até agora.");
+}
+function playerRow(p) {
+  const row=el("div","playerRow");
+  const info=el("div","playerInfo");
+  info.append(el("strong","",p.title || (results.hotmart?"Vídeo da aula":"Vídeo incorporado")),el("p","",playerStatus(p)));
+  row.append(icon(p.protection==="indicated"?"shield-check":"video"),info);
+  if (results.hotmart) {
+    const help=el("button","linkBtn","Opções da Hotmart");
+    help.onclick=$("hotmartHelp").onclick;
+    row.append(help);
+  } else {
+    row.append(button("info","Diagnóstico deste vídeo",()=>send("diagnostic",{selectionId:results.selectionId,player:p.id})));
+  }
+  return row;
+}
+function siteAction({title,index}) {
+  const row=el("div","playerRow siteAction"),info=el("div","playerInfo");
+  info.append(el("strong","",title),el("p","","O site gera o arquivo. Confirme a exportação no Firefox."));
+  const open=el("button","linkBtn","Abrir no site");
+  open.onclick=()=>send("showAction",{selectionId:results.selectionId,revision:results.revision||0,index});
+  row.append(icon("file-text"),info,open);
+  return row;
+}
+function groupNode(key,indexes,autoOpen,keep,players) {
   const [title]=sections[key];
   const node=el("section","group"), head=el("div","groupHead"), toggle=el("button","disclosure");
   node.dataset.group=key;
@@ -920,13 +1121,14 @@ function groupNode(key,indexes,autoOpen,keep) {
     }
   } else if (indexes.length===1) node.classList.add("singleGroup");
   const more=el("button","linkBtn more");
-  inner.append(cards,more);
+  check.hidden=!indexes.length;
+  inner.append(...players.map(key==="actions"?siteAction:playerRow),cards,more);
   body.append(inner);
   const divider=Waves.create("rule");
   node.append(head,body,divider);
   const stateKey=(category||"all")+":"+key+":"+$("scope").value+($("filter").value||$("format").value?":filtered":"");
   const before=keep||0;
-  const g={indexes,check,counter,open:false,painted:0};
+  const g={indexes,check,counter,open:false,painted:0,observed:players.length};
   groups.set(key,g);
   const paint=(n)=>{
     const batch=document.createDocumentFragment();
@@ -966,22 +1168,27 @@ function render(keep=false) {
     if (query && !visibleVersions(g).some(i=>{
       const f=results.items[i];
       const host=f.url?.startsWith("http") ? new URL(f.url).hostname : new URL(results.url).hostname;
-      return searchable([f.name,f.label,f.source,f.ext,dimensions(f),host].join(" ")).includes(query);
+      return searchable([f.name,f.label,f.source,f.ext,dimensions(f),host,f.foundOn].join(" ")).includes(query);
     })) continue;
     const i=activeIndex(g);
     if (i!==undefined) buckets.get(results.items[i].material ? "material" : g.section).push(i);
   }
   const batch=document.createDocumentFragment();
-  const primary=[...buckets.keys()].some(k=>!secondary.includes(k)&&buckets.get(k).length);
+  const visiblePlayers=(!category || category==="video") && !ext && ["","content"].includes($("scope").value) ?
+    unresolved().filter(p=>!query || searchable([p.title,results.title,"vídeo",playerStatus(p)].join(" ")).includes(query)) : [];
+  const actions=!category && !ext && ["","content"].includes($("scope").value)?
+    (results.actions||[]).map((a,index)=>({...a,index})).filter(a=>!query || searchable(a.title).includes(query)):[];
+  const primary=actions.length || visiblePlayers.length || [...buckets.keys()].some(k=>!secondary.includes(k)&&buckets.get(k).length);
   for (const [key,indexes] of buckets) {
-    if (!indexes.length) continue;
+    const players=key==="video"?visiblePlayers:key==="actions"?actions:[];
+    if (!indexes.length && !players.length) continue;
     indexes.sort((a,b)=>Number(byIndex.get(b).focus)-Number(byIndex.get(a).focus) || byIndex.get(b).size-byIndex.get(a).size);
     shown.push(...indexes);
     const autoOpen=!!(query||ext||category||$("scope").value||!secondary.includes(key)||!primary && !groups.size);
-    batch.append(groupNode(key,indexes,autoOpen,prior.get(key)));
+    batch.append(groupNode(key,indexes,autoOpen,prior.get(key),players));
   }
-  $("emptyFilter").hidden=!!shown.length || !!results.searching;
-  $("results").hidden=!shown.length;
+  $("emptyFilter").hidden=!!groups.size || !!results.searching;
+  $("results").hidden=!groups.size;
   $("reset").hidden=!results.items.length;
   const missingVideo=category==="video" && !results.items.some(i=>i.kind==="video") && (results.hotmart || results.protectedMedia);
   $("emptyFilter").querySelector("h2").textContent=missingVideo ?
@@ -998,7 +1205,7 @@ function render(keep=false) {
   chip("file",[category?kinds[category][0]:"",scope.value?scope.selectedOptions[0].textContent:"",ext.toUpperCase()].filter(Boolean).join(" · "));
   document.querySelectorAll("[data-kind]").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.kind===category)));
   const {source,notes}=$("summary").dataset;
-  $("summary").textContent=[source,shown.length===families.length?notes:shown.length+" de "+count(families.length)].filter(Boolean).join("  ·  ");
+  $("summary").textContent=[source,shown.length===families.length && visiblePlayers.length===unresolved().length?notes:visiblePlayers.length && !shown.length ? (visiblePlayers.length===1?"1 vídeo detectado":visiblePlayers.length+" vídeos detectados") : shown.length+" de "+count(families.length)].filter(Boolean).join("  ·  ");
   foldLabel();
   updateSelection();
   syncInspector();
@@ -1017,9 +1224,11 @@ for (const mode of ["grid","list"]) $(mode).onclick=()=>setLayout(mode);
 setLayout(preference("layout","grid")==="list"?"list":"grid");
 function download(indexes) {
   const selectionId=results.selectionId;
-  const run=()=>send("download",{selectionId,indexes});
+  const revision=results.revision||0;
+  const run=()=>send("download",{selectionId,revision,indexes});
   if (indexes.length>1) {
-    const hidden=indexes.filter(index=>!shown.includes(index)).length;
+    const visible=new Set(shown);
+    const hidden=indexes.filter(index=>!visible.has(index)).length;
     const native=indexes.filter(i=>!results.browser||results.items[i].local||results.items[i].format||results.items[i].url.startsWith("data:")).length;
     const resources=indexes.filter(i=>bucket(byIndex.get(i).section)==="technical").length;
     const materials=indexes.some(i=>results.items[i].button);
@@ -1209,6 +1418,35 @@ bridge.addEventListener("message", ({data}) => {
     case "settings": configure(data); break;
     case "loading": loading(data.active); break;
     case "gallery": setResults(data); break;
+    case "readerEnd":
+      if (results?.selectionId===data.selectionId) {
+        results.readerActive=false;
+        $("finishReader").hidden=true;
+      }
+      break;
+    case "diagnostic":
+      if (results?.selectionId===data.selectionId) {
+        $("diagnostic").selectedPlayer=data.player;
+        $("diagnosticTitle").textContent=data.player?"Diagnóstico do vídeo":"Diagnóstico da análise";
+        $("diagnosticReport").textContent=data.report;
+        $("diagnostic").showModal();
+      }
+      break;
+    case "playbackStatus":
+      if (results?.selectionId===data.selectionId) {
+        results.playback=data.state;
+        if (data.state==="changed") {
+          results.expired=true;
+          $("siteSearch").close();
+          expansion(false);
+          results.searching=false;
+          $("results").inert=true;
+          $("viewer").close();
+          updateSelection();
+        }
+        showMediaStatus();
+      }
+      break;
     case "lateMaterials":
       if (results?.selectionId===data.selectionId) {
         results.lessonPanel=data.lessonPanel;
@@ -1218,7 +1456,8 @@ bridge.addEventListener("message", ({data}) => {
         if (page==="explore") render(true);
       }
       break;
-    case "expanding": if (results?.selectionId===data.selectionId) expansion(data.active); break;
+    case "expanding": if (results?.selectionId===data.selectionId) expansion(data.active,data.site); break;
+    case "siteProgress": siteProgress(data); break;
     case "extra": addExtra(data); break;
     case "formats": addFormats(data); break;
     case "versions": addVersions(data); break;

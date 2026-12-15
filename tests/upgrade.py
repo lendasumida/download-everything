@@ -29,7 +29,16 @@ def check():
                 extract()
                 assert ZIP.read_bytes() == expected
                 assert old[:] == ZIP.with_suffix(".zip.bak").read_bytes() == b"old-addon"
+                # Two app upgrades before Firefox reloads. The old mapping
+                # follows its backup and some readers deny replacing that file.
+                with ZIP.with_suffix(".zip.bak").open("rb") as held:
+                    ZIP.write_bytes(b"intermediate-addon")
+                    extract()
+                    assert ZIP.read_bytes() == expected, "second upgrade missed the original path"
+                    assert held.read() == old[:] == b"old-addon"
+                    assert not list(ZIP.parent.glob("*.tmp"))
         print("OK  Mapped ZIP preserved and updated at the original path")
+        print("OK  Repeated upgrade with a locked previous backup")
     finally:
         extract()
 

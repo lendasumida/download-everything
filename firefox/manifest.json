@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Download Everything",
   "description": "Analise a aba com um clique e controle downloads do Firefox no aplicativo local do Windows.",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "icons": { "48": "icon.svg", "96": "icon.svg" },
   "browser_specific_settings": {
     "gecko": {
@@ -11,7 +11,7 @@
       "data_collection_permissions": { "required": ["browsingActivity", "websiteContent"] }
     }
   },
-  "permissions": ["activeTab", "scripting", "downloads", "nativeMessaging", "webRequest"],
+  "permissions": ["activeTab", "scripting", "downloads", "nativeMessaging", "webRequest", "menus"],
   "optional_host_permissions": ["http://*/*", "https://*/*"],
   "options_ui": { "page": "acompanhar.html", "open_in_tab": true },
   "incognito": "not_allowed",
@@ -22,5 +22,5 @@
       "description": "Analisar a aba atual"
     }
   },
-  "background": { "scripts": ["lesson.js", "background.js"] }
+  "background": { "scripts": ["file-types.js", "limits.js", "lesson.js", "playback.js", "background.js", "menus.js"] }
 }

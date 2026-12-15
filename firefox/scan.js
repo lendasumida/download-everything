@@ -1,47 +1,62 @@
 // Shared by Firefox's isolated world and the separate, unprivileged WebView2 reader.
 (() => {
   "use strict";
-  const formats = {
-    image:"jpg jpeg jfif png apng webp gif avif bmp svg ico tiff tif heic heif jxl raw psd ai eps cdr dng cr2 nef arw exr jp2",
-    video:"mp4 m4v webm mov avi flv mkv mpeg mpg ogv 3gp wmv m2ts mts mxf vob",
-    audio:"mp3 ogg oga m4a aac wav flac opus weba aiff wma midi mid ac3 alac amr",
-    document:"pdf doc docx ppt pptx xls xlsx csv odt ods odp rtf txt epub mobi md azw azw3 pages numbers keynote ps",
-    archive:"zip 7z rar tar gz bz2 xz zst tgz iso cab lz lzma tbz2",
-    subtitle:"srt vtt ass ssa sub ttml sbv lrc dfxp",
-    font:"ttf otf woff woff2 eot ttc",
-    script:"js mjs cjs jsx wasm tsx map",
-    style:"css scss sass less",
-    data:"xml json jsonl webmanifest rss atom geojson yaml yml ics vcf gltf",
-    page:"htm html xhtml",
-    other:"exe msi msix apk xpi crx dmg pkg deb rpm bin torrent obj stl blend step dwg dxf fbx glb 3mf unitypackage aab safetensors ckpt onnx pkl tflite gguf parquet npz npy tgz rpm nupkg"
-  };
-  const byExt = new Map(Object.entries(formats).flatMap(([kind,names])=>names.split(" ").map(e=>[e,kind])));
-  const mimeExt = {
-    "application/pdf":"pdf","application/epub+zip":"epub","application/zip":"zip","application/x-zip-compressed":"zip",
-    "application/x-7z-compressed":"7z","application/x-rar-compressed":"rar","application/gzip":"gz","application/rtf":"rtf",
-    "application/msword":"doc","application/vnd.ms-excel":"xls","application/vnd.ms-powerpoint":"ppt",
-    "application/vnd.openxmlformats-officedocument.wordprocessingml.document":"docx",
-    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet":"xlsx",
-    "application/vnd.openxmlformats-officedocument.presentationml.presentation":"pptx",
-    "application/vnd.oasis.opendocument.text":"odt","application/vnd.oasis.opendocument.spreadsheet":"ods",
-    "image/svg+xml":"svg","image/jpeg":"jpg","image/x-icon":"ico","audio/mpeg":"mp3","audio/mp4":"m4a",
-    "audio/x-m4a":"m4a","audio/x-wav":"wav","audio/webm":"weba","video/quicktime":"mov","video/x-matroska":"mkv",
-    "video/x-msvideo":"avi","video/x-m4v":"m4v","text/vtt":"vtt","application/x-subrip":"srt","text/csv":"csv",
-    "application/vnd.apple.mpegurl":"m3u8","application/x-mpegurl":"m3u8","application/dash+xml":"mpd"
-  };
-  function declared(value) {
-    const mime=String(value||"").toLowerCase().split(";")[0].trim();
-    const ext=mimeExt[mime] || (/^(?:audio|video|image|font)\//.test(mime) ? mime.split("/")[1] : "");
-    return byExt.has(ext) || ["m3u8","mpd"].includes(ext) ? ext : "";
+  const {byExt,declared,html,classifyResponse}=globalThis.__deFiles;
+  const extension=typeof browser!=="undefined" && !!browser.runtime?.id;
+  const materials = extension ? globalThis.__deMaterials : null;
+  // A content script's isolated world lives for one document. An SPA route
+  // change also starts a new scope, including a new resource timing cutoff.
+  let scope;
+  if (extension) {
+    scope=globalThis.__deDocument;
+    if (!scope || scope.url!==location.href) {
+      scope=globalThis.__deDocument={id:crypto.randomUUID(),url:location.href,since:scope?performance.now():0,
+        ids:new WeakMap(),serial:0,encrypted:new WeakSet()};
+    }
   }
-  const materials = typeof browser!=="undefined" && browser.runtime?.id ? globalThis.__deMaterials : null;
-  materials?.begin();
-  const list = new Map(), streams = new Set(), blocked = new Set(), seen = new Set();
+  const context=extension ? globalThis.__deScope : null;
+  if (extension) delete globalThis.__deScope;
+  const controls=extension && !context && !materials && globalThis.__deSiteActions;
+  const actions=[];
+  const links=new Set();
+  let linksTruncated=false;
+  if (!context) {
+    materials?.begin();
+    if (controls) controls.begin();
+  }
+  const {Inventory,rank}=globalThis.__deLimits;
+  const list=new Inventory(4000,6500000), streams=new Inventory(20), blocked=new Set(), seen=new Set();
+  const limits={items:0,responses:0,sources:0};
+  const stream=(href,level)=>streams.put(href,href,level);
+  // A player is an observation, never a synthetic download. Keep its sources
+  // only to associate files and formats inside this scan.
+  const players=[], playerFor=new WeakMap(), denied=new Set(), manifests=new Set();
+  function observePlayer(el,base,frame,values) {
+    const playing=!frame && el.paused===false && !el.ended && el.readyState>=2;
+    const temporary=!frame && (!!el.srcObject || values.some(v=>/^(blob:|mediasource:)/i.test(v)));
+    const protectedPlayer=!frame && (!!el.mediaKeys || scope?.encrypted.has(el)===true);
+    if (!frame && !protectedPlayer && !temporary && !playing && !values.some(Boolean) &&
+        !el.querySelector("source[src]") && !el.getAttribute("poster")) return;
+    const sources=[...new Set(values.map(v=>absolute(v,base)).filter(Boolean))];
+    if (scope && !scope.ids.has(el)) scope.ids.set(el,"p"+(++scope.serial));
+    const p={id:scope?.ids.get(el)||"p"+(++serial),frameId:0,access:frame?"partial":"full",
+      title:(el.getAttribute("title")||el.getAttribute("aria-label")||"").trim().slice(0,130),
+      playing,temporary,protection:protectedPlayer?"indicated":"none",sources};
+    if (players.length>=32) {
+      limited=true;
+      limits.sources++;
+      const slot=players.findIndex(q=>q.access==="partial" && !frame || playing && !q.playing && q.protection==="none");
+      if (slot<0) return;
+      players.splice(slot,1);
+    }
+    playerFor.set(el,p);
+    players.push(p);
+  }
   const byId = new Map(), parents = [], families = new WeakMap();
   const google = /(^|\.)google\.(?:com|[a-z]{2}|com\.[a-z]{2}|co\.[a-z]{2})$/i.test(location.hostname);
   const youtube = /(^|\.)(youtube\.com|youtube-nocookie\.com|youtu\.be)$/.test(location.hostname);
   let limited = false, protectedMedia = false, hotmart = false;
-  let budget = 6500000, elements = 0, styles = 0;
+  let elements = 0, styles = 0, serial=0;
   const inlineLimit = 1200000;
   const vectors=[];
   function svgData(text) {
@@ -99,11 +114,8 @@
       return u.href;
     } catch { return ""; }
   }
-  function player(value,base) {
-    const href=absolute(value,base);
-    if (!href) return false;
-    const u=new URL(href);
-    const supported=/(^|\.)(?:youtube\.com|youtube-nocookie\.com|youtu\.be)$/.test(u.hostname) &&
+  function providerPage(u) {
+    return /(^|\.)(?:youtube\.com|youtube-nocookie\.com|youtu\.be)$/.test(u.hostname) &&
       (u.pathname==="/watch" || /^\/(?:embed|shorts|live)\//.test(u.pathname) || u.hostname==="youtu.be") ||
       /(^|\.)vimeo\.com$/.test(u.hostname) && /^\/(?:video\/)?\d+/.test(u.pathname) ||
       /(^|\.)dailymotion\.com$/.test(u.hostname) && /^\/(?:embed\/)?(?:video|player)\//.test(u.pathname) ||
@@ -112,9 +124,15 @@
       /(^|\.)(?:loom\.com|streamable\.com|mixcloud\.com|ted\.com|rumble\.com|vidyard\.com|tiktok\.com)$/.test(u.hostname)
         && /^\/(?:embed|e|watch|widget|talks|share)\//.test(u.pathname) ||
       u.hostname==="players.brightcove.net" && /\/index\.html$/i.test(u.pathname);
+  }
+  function player(value,base) {
+    const href=absolute(value,base);
+    if (!href) return false;
+    const u=new URL(href);
+    const supported=providerPage(u);
     if (/(^|\.)hotmart(?:player)?\.(com|com\.br|video)$/.test(u.hostname)) hotmart=true;
     const manifest=/\.(?:m3u8|mpd)$/i.test(u.pathname);
-    if ((supported || manifest) && streams.size<20) streams.add(href);
+    if (supported || manifest) stream(href,manifest?5:2);
     return supported || manifest;
   }
   function inferImage(id,u,name) {
@@ -151,10 +169,31 @@
     const href=embedded?value:absolute(value,base);
     if (!href) return;
     const prior=list.get(href);
+    if (d.stream || d.ext==="m3u8" || d.ext==="mpd") {
+      if (!embedded) {
+        if (source==="Rede" || source==="Carregado") manifests.add(href);
+        list.delete(href);
+        stream(href,d.playing?7:6);
+      }
+      return;
+    }
+    if (streams.has(href) && ["video","audio"].includes(hint)) return;
     if (prior) {
+      if (source==="Rede" && d.kind && d.kind!=="other") {
+        prior.kind=d.kind;
+        if (d.ext) {
+          if (extOf(prior.name)!==d.ext) prior.name=prior.name.replace(/\.[a-zA-Z0-9]{1,16}$/,"")+"."+d.ext;
+          prior.ext=d.ext;
+        }
+        const old=list.sizes.get(href);
+        list.put(href,prior,Math.max(old.rank,rank(d.kind,d.attachment,false)),old.cost);
+      }
       if (d.family!=null && prior.kind===hint && !prior.placeholder) join(d.family,prior.family);
       if (d.banner) prior.banner=true;
-      if (d.origin && !prior.origin) {prior.origin=d.origin;budget-=d.origin.length;}
+      if (d.origin && !prior.origin && d.origin.length<list.left) {
+        const meta=list.sizes.get(href);
+        if (list.put(href,prior,meta.rank,meta.cost+d.origin.length)) prior.origin=d.origin;
+      }
       if (d.title && !prior.label) prior.label=String(d.title).trim().slice(0,130);
       if (d.original) prior.original=true;
       if (d.focus) prior.focus=true;
@@ -167,7 +206,11 @@
         prior.ext=d.ext;
         if (!extOf(prior.name) || !byExt.has(extOf(prior.name))) prior.name+="."+d.ext;
       }
-      if (d.attachment) prior.name=d.attachment;
+      if (d.attachment) {
+        prior.name=d.attachment;
+        const meta=list.sizes.get(href);
+        list.put(href,prior,Math.max(6,meta.rank),meta.cost);
+      }
       return prior;
     }
     const u=embedded?null:new URL(href);
@@ -182,10 +225,11 @@
       }
     }
     const inlineExt=embedded?value.slice(5,value.indexOf(";")).split("/")[1].replace("svg+xml","svg").replace("mpeg","mp3").replace("x-icon","ico"):"";
-    const ext=extOf(d.attachment) || extOf(param) || (byExt.has(extOf(raw))?extOf(raw):"") ||
+    const ext=(source==="Rede" && d.ext) || extOf(d.attachment) || extOf(param) || (byExt.has(extOf(raw))?extOf(raw):"") ||
       extOf(d.label) || inlineExt || d.ext || extOf(raw);
-    if (["m3u8","mpd"].includes(ext) || d.stream) {
-      if (u && streams.size<20) streams.add(u.href);
+    if (["m3u8","mpd"].includes(ext)) {
+      if (u) stream(u.href,d.playing?7:source==="Player"||source==="Fonte"?6:5);
+      if (u && (source==="Rede" || source==="Carregado") && manifests.size<20) manifests.add(href);
       return;
     }
     if (["m4s","ts","cmfv","cmfa","ism","m3u"].includes(ext)) return;
@@ -195,7 +239,8 @@
     if (protectedMedia && ["video","audio"].includes(kind) && ["Rede","Carregado"].includes(source)) return;
     if (kind==="video" && u && player(href,base)) return;
     if (kind==="video" && source==="Metadados" && !byExt.has(ext) && !d.direct) return;
-    if (list.size>=4000 || budget < 320+href.length) {limited=true; return;}
+    const level=rank(kind,d.attachment,false,d.playing);
+    if (!list.room(level,320+href.length)) {list.dropped++;return;}
     const size=dimension(raw) || dimension(d.label);
     const w=cleanSize(d.width) || cleanSize(size?.[1]) || cleanSize(u?.searchParams.get("w") || u?.searchParams.get("width"));
     const h=cleanSize(d.height) || cleanSize(size?.[2]) || cleanSize(u?.searchParams.get("h") || u?.searchParams.get("height"));
@@ -203,15 +248,16 @@
     const fid=placeholder ? group() : d.family ?? group();
     const poster=absolute(d.poster,base);
     const baseName=d.attachment || (extOf(param)?param:"") || (extOf(d.label)?d.label:"") || raw || d.label || (embedded?"incorporado-"+(list.size+1):u.hostname.replaceAll(".","-"));
-    const name=String(baseName).slice(0,180);
+    let name=String(baseName).slice(0,180);
+    if (source==="Rede" && d.ext && !d.attachment && extOf(name)!==d.ext && byExt.has(extOf(name))) {
+      name=name.replace(/\.[a-zA-Z0-9]{1,16}$/,"")+"."+d.ext;
+    }
     const label=String(d.title||"").trim().slice(0,130);
     const origin=d.origin || "";
-    budget-=origin.length;
     const item={url:href,origin, name:ext && extOf(name)!==ext && !byExt.has(extOf(name)) ? name+"."+ext : name, label, kind, source, width:w, height:h, ext,
       banner:!!d.banner, focus:!!d.focus, original:!!d.original, section:d.section||"", family:fid, placeholder:!!placeholder,poster};
-    budget-=310+name.length+label.length+href.length+poster.length;
+    if (!list.put(href,item,level,340+name.length+label.length+href.length+poster.length+origin.length)) return;
     if (u && kind==="image") inferImage(fid,u,name);
-    list.set(href,item);
     return item;
   }
   function material(file,base) {
@@ -220,8 +266,7 @@
     let item;
     if (file.button) {
       item={url:"",name:file.name,family:group(),button:true,actionId:file.actionId};
-      list.set("material:"+file.actionId,item);
-      budget-=600;
+      if (!list.put("material:"+file.actionId,item,6,600)) return;
     } else {
       item=add(file.url,base,kind,"Material da aula",{attachment:file.name,kind,ext});
       if (!item || item.kind==="page") return;
@@ -348,6 +393,32 @@
     add(poster,base,"image","Miniatura",{family:kind==="image"?id:null});
     for (const entry of Object.values(value)) schema(entry,base,depth+1);
   }
+  function anchor(el,base,attr) {
+    const type=attr("type").split("/")[0];
+    const hint=el.hasAttribute("download")?"other":["image","audio","video"].includes(type)?type:"";
+    const href=attr("href");
+    const filename=attr("download") || [attr("data-filename"),attr("title"),attr("aria-label"),
+      el.childElementCount<6 ? el.textContent : ""].map(s=>s?.trim()).find(s=>
+        s && s.length<=220 && ["document","archive","audio","subtitle"].includes(byExt.get(extOf(s))));
+    add(href,base,hint,"Link",{label:filename, title:attr("title"),ext:declared(attr("type"))});
+    // Keep only ordinary navigation from the top document. Rust checks each
+    // address again before showing it and before sending a public request.
+    if (!context && !hint && !filename && el.ownerDocument===document && href &&
+        !el.closest("form,[contenteditable=true]") && !el.hasAttribute("onclick")) {
+      if (links.size>=120) linksTruncated=true;
+      else {
+        const target=absolute(href,base);
+        if (target && target.length<=1024 && !list.has(target) && !streams.has(target)) links.add(target);
+      }
+    }
+    if (google && href.includes("imgurl=")) {
+      const link=absolute(href,base);
+      if (link) {
+        const u=new URL(link), id=family(el.querySelector("img")||el);
+        add(u.searchParams.get("imgurl"),base,"image","Original",{family:id,original:true,width:u.searchParams.get("w"),height:u.searchParams.get("h")});
+      }
+    }
+  }
   function walk(node,win) {
     if (!node || seen.has(node)) return;
     seen.add(node);
@@ -361,13 +432,23 @@
       }
     }
     for (const el of node.querySelectorAll("*")) {
-      if (++elements>85000 || budget<=0 || list.size>=4000) {limited=true; break;}
+      if (++elements>85000) {limited=true; break;}
       const tag=el.localName, attr=k=>el.getAttribute(k)||"";
       if (materials && doc===document) {
         const file=materials.observe(el);
         if (file) material(file,base);
       }
-      const banner=/banner|hero|masthead|cover[-_ ]?image|capa/i.test([attr("class"),el.id,attr("alt"),el.parentElement?.getAttribute("class")].join(" "));
+      if (controls && (tag==="button" || tag==="input" || attr("role")==="button")) {
+        const action=controls.observe(el);
+        if (action) actions.push(action);
+      }
+      const saturated=!list.room(2,512);
+      if (saturated && (tag==="img" || tag==="image") && !el.shadowRoot &&
+          !el.hasAttribute("data-download-url") && !el.hasAttribute("data-file-url") && !el.hasAttribute("data-attachment-url")) {
+        limits.items++;
+        continue;
+      }
+      const banner=!saturated && /banner|hero|masthead|cover[-_ ]?image|capa/i.test([attr("class"),el.id,attr("alt"),el.parentElement?.getAttribute("class")].join(" "));
       switch (tag) {
         case "img": case "input":
           if (tag==="img" || el.type==="image") image(el,base,banner);
@@ -378,38 +459,30 @@
         case "image": add(attr("href")||attr("xlink:href"),base,"image","SVG",{banner}); break;
         case "video": case "audio": {
           const poster=attr("poster");
-          if (el.mediaKeys) protectedMedia=true;
-          else for (const src of [el.currentSrc,attr("src"),attr("data-src"),attr("data-video-url")]) {
-            add(src,base,tag,"Player",{family:family(el),width:el.videoWidth,height:el.videoHeight,poster,title:attr("title")});
+          const values=[el.currentSrc,attr("src"),attr("data-src"),attr("data-video-url")];
+          if (tag==="video") observePlayer(el,base,false,values);
+          if (el.mediaKeys || scope?.encrypted.has(el)) protectedMedia=true;
+          else for (const src of values) {
+            add(src,base,tag,"Player",{playing:playerFor.get(el)?.playing,family:family(el),width:el.videoWidth,height:el.videoHeight,poster,title:attr("title")});
           }
           add(poster,base,"image","Capa de vídeo",{section:"thumb"});
           break;
         }
         case "source": {
           const parent=el.parentElement;
-          if (!parent || parent.mediaKeys) break;
+          if (!parent) break;
           const kind=parent.localName==="picture"?"image":parent.localName==="audio"?"audio":"video";
-          const d={family:family(parent),poster:parent.poster,banner,ext:declared(attr("type"))};
+          const p=playerFor.get(parent), href=absolute(attr("src")||attr("data-src"),base);
+          if (p && href && p.sources.length<16 && !p.sources.includes(href)) p.sources.push(href);
+          if (parent.mediaKeys || scope?.encrypted.has(parent)) break;
+          const d={playing:p?.playing,family:family(parent),poster:parent.poster,banner,ext:declared(attr("type"))};
           for (const key of ["src","data-src"]) add(attr(key),base,kind,"Fonte",{...d,height:attr("res")||attr("size")});
           for (const key of ["srcset","data-srcset","data-lazy-srcset"]) srcset(attr(key),base,d);
           break;
         }
         case "track": add(attr("src"),base,"subtitle","Legendas",{title:attr("label")||attr("srclang"),ext:"vtt"}); break;
         case "a": case "area": {
-          const type=attr("type").split("/")[0];
-          const hint=el.hasAttribute("download")?"other":["image","audio","video"].includes(type)?type:"";
-          const href=attr("href");
-          const filename=attr("download") || [attr("data-filename"),attr("title"),attr("aria-label"),
-            el.childElementCount<6 ? el.textContent : ""].map(s=>s?.trim()).find(s=>
-              s && s.length<=220 && ["document","archive","audio","subtitle"].includes(byExt.get(extOf(s))));
-          add(href,base,hint,"Link",{label:filename, title:attr("title"),ext:declared(attr("type"))});
-          if (google && href.includes("imgurl=")) {
-            const link=absolute(href,base);
-            if (link) {
-              const u=new URL(link), id=family(el.querySelector("img")||el);
-              add(u.searchParams.get("imgurl"),base,"image","Original",{family:id,original:true,width:u.searchParams.get("w"),height:u.searchParams.get("h")});
-            }
-          }
+          anchor(el,base,attr);
           break;
         }
         case "enclosure": case "media:content": case "media:thumbnail": {
@@ -448,10 +521,19 @@
           if (key==="twitter:player") player(attr("content"),base);
           break;
         }
-        case "iframe": case "frame":
-          if (!player(attr("src"),base)) add(attr("src"),base,"","Quadro");
-          try {if (el.contentDocument) walk(el.contentDocument,el.contentWindow);} catch { /* Cross-origin frame */ }
+        case "iframe": case "frame": {
+          const href=absolute(attr("src"),base), supported=player(href,base);
+          if (!supported) add(href,base,"","Quadro");
+          const before=players.length;
+          try {if (!extension && el.contentDocument) walk(el.contentDocument,el.contentWindow);} catch { /* Cross-origin frame */ }
+          if (!href) break;
+          const host=new URL(href).hostname;
+          const lesson=/(^|\.)(?:player\.hotmart\.com(?:\.br)?|hotmartplayer\.com|hotmart\.video)$/.test(host);
+          const known=lesson /* local video fixture */ || (supported && !/(^|\.)(?:soundcloud|mixcloud)\.com$/.test(host));
+          if (known && before===players.length) observePlayer(el,base,true,[href]);
+          else if (known && players.length===before+1) players[before].sources.push(href);
           break;
+        }
       }
       for (const key of ["data-download","data-download-url","data-file-url","data-attachment-url"]) {
         const candidate=attr(key);
@@ -478,7 +560,7 @@
         }
       }
       if (el.shadowRoot) walk(el.shadowRoot,win);
-      if (styles++ < 18000 || attr("style").includes("url(")) {
+      if (!saturated && (styles++ < 18000 || attr("style").includes("url("))) {
         css(win.getComputedStyle(el).backgroundImage,base,banner);
         for (const pseudo of ["::before","::after"]) {
           const style=win.getComputedStyle(el,pseudo);
@@ -492,23 +574,74 @@
     if (node===doc) {
       if (google) googleImages(doc);
       for (const entry of win.performance.getEntriesByType("resource")) {
+        if (scope && entry.startTime<scope.since) continue;
+        if (entry.responseStatus===401 || entry.responseStatus===403) denied.add(entry.name);
         if (entry.responseStatus>=400) continue;
         const hint=({img:"image",image:"image",video:"video",audio:"audio",script:"script",track:"subtitle"})[entry.initiatorType];
-        add(entry.name,base,hint,"Carregado",{ext:declared(entry.contentType)});
+        if (entry.contentType && html(entry.contentType)) {
+          if (entry.name!==doc.URL) list.delete(entry.name);
+          if (streams.has(entry.name) && !providerPage(new URL(entry.name))) streams.delete(entry.name);
+          continue;
+        }
+        const response=entry.contentType && classifyResponse({url:entry.name,mime:entry.contentType});
+        if (response) add(entry.name,base,response.kind,"Carregado",response);
+        else if (!/(?:mp2t|iso\.segment)/i.test(entry.contentType)) add(entry.name,base,hint,"Carregado");
       }
     }
   }
 
-  player(location.href,document.baseURI);
-  walk(document,window);
+  if (context) {
+    if (context.url!==location.href) return null;
+    for (const el of context.anchors) {
+      if (el.isConnected) anchor(el,document.baseURI,k=>el.getAttribute(k)||"");
+    }
+  } else {
+    player(location.href,document.baseURI);
+    walk(document,window);
+  }
   const network=globalThis.__deResponseTypes;
-  if (Array.isArray(network)) {
+  if (!context && Array.isArray(network)) {
     delete globalThis.__deResponseTypes;
-    for (const r of network) add(r.url,location.href,r.kind,"Rede",r);
+    for (const r of network) {
+      if (r.rejected) {
+        if (r.url!==document.URL) list.delete(r.url);
+        streams.delete(r.url);
+      }
+      else if ([401,403].includes(r.status)) denied.add(r.url);
+      else add(r.url,location.href,r.kind,"Rede",r);
+    }
   }
   captureVectors();
+  const direct=players.filter(p=>p.access==="full");
+  const here=absolute(location.href,document.baseURI);
+  if (direct.length===1) {
+    const p=direct[0];
+    if (streams.has(here) && !p.sources.includes(here)) p.sources.push(here);
+    // Only infer a binding for one media element and one observed manifest
+    // in the same document. Never assign a guessed address to every player.
+    if (p.temporary && manifests.size===1 && players.length===1) {
+      const [manifest]=manifests;
+      if (!p.sources.includes(manifest)) p.sources.push(manifest);
+    }
+  }
+  const videoAt=new Map(), unavailable=new Set();
+  for (const p of players) {
+    if (p.sources.some(url=>denied.has(url))) p.access="denied";
+    for (const url of p.sources) {
+      if (p.access==="denied" || p.protection!=="none") unavailable.add(url);
+      else videoAt.set(url,p.id);
+    }
+  }
+  for (const url of unavailable) {
+    list.delete(url);
+    streams.delete(url);
+  }
+  for (const url of streams.keys()) {
+    if (!videoAt.has(url) && (protectedMedia || denied.has(url) || direct.length>1 && manifests.has(url))) streams.delete(url);
+  }
   const items=Array.from(list.values());
   for (const item of items) {
+    if (item.kind==="video" && videoAt.has(item.url)) item.playerId=videoAt.get(item.url);
     item.family=String(root(item.family));
     if (item.kind==="image") {
       if (!item.section && item.url.startsWith("data:") && (youtube || item.url.startsWith("data:image/svg+xml") || item.url.length<900)) item.section="icon";
@@ -516,6 +649,12 @@
       if (!item.section && !item.original && (item.source==="Miniatura" || (youtube && /ytimg\.com|ggpht\.com/.test(item.url)))) item.section="thumb";
     }
   }
-  return {title:document.title.slice(0,250),url:location.href.slice(0,8192),items,limited,
-    blocked:blocked.size,protectedMedia,hotmart,streams:[...streams]};
+  limits.items+=list.dropped;
+  limits.sources+=streams.dropped;
+  limited ||= limits.sources>0 || limits.items>0;
+  const login=!!document.querySelector?.('input[type="password"]');
+  const ordered=streams.prioritizedKeys();
+  return {actions,links:login || protectedMedia || hotmart ? [] : [...links],linksTruncated,context:context?.type||"",login,documentKey:scope?.id,title:document.title.slice(0,250),url:location.href.slice(0,8192),items,limited,limits,
+    blocked:blocked.size,protectedMedia,hotmart,players,streams:ordered,
+    streamRanks:ordered.map(url=>streams.sizes.get(url).rank)};
 })();

@@ -149,6 +149,9 @@ body:not(.dark) .seascape img{transform:translateY(50%)}
 .popFoot{padding-top:9px;margin-top:10px;border-top:1px solid var(--rule)}
 #jobFilters{width:240px;display:grid;gap:11px;padding:16px}
 #jobFilters .linkBtn{justify-self:start}
+#observePlayback[aria-pressed=true]{color:var(--orange-ink);background:var(--hover)}
+@media(max-width:1150px){.selecting #finishReader span,.selecting #observePlayback span,.selecting #galleryFollow span{display:none}}
+@media(max-width:990px){#observePlayback span{display:none}}
 .selectBar{flex:none;gap:10px;height:var(--hit);margin:0 0 4px;font-size:var(--label);color:var(--dim)}
 .check{gap:10px;cursor:pointer;min-height:var(--hit)}
 #batch{gap:7px;margin-left:auto;color:var(--ink);white-space:nowrap}
@@ -165,6 +168,12 @@ body:not(.dark) .seascape img{transform:translateY(50%)}
 #results,#jobs,#inspector{min-width:0;min-height:0;overflow:auto;overscroll-behavior:contain;padding:0 7px 20px 0;margin-right:-7px}
 #results,#emptyFilter,#inspector{grid-area:1/1}
 #results:focus-visible,#jobs:focus-visible{outline-offset:-2px}
+.playerRow{display:flex;align-items:center;gap:12px;padding:9px 4px 14px;font-size:var(--ui)}
+.playerRow>svg{width:17px;color:var(--muted);flex-shrink:0}
+.playerInfo{flex:1;min-width:0}
+.playerInfo strong{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:560}
+.playerInfo p{margin:3px 0 0;font-size:var(--label);color:var(--muted);line-height:1.4}
+.playerRow button{flex-shrink:0;color:var(--orange-ink)}
 .group{position:relative;min-width:0}
 .group:last-child{margin-bottom:6px}
 .groupHead,.inspectTitle{display:flex;align-items:center;min-height:var(--group);gap:9px}
@@ -289,6 +298,25 @@ dialog h2{padding-right:27px;font-size:23px}
 dialog h3{margin:22px 0 6px}
 dialog p,dialog li,dialog small,dialog .notice{font-size:var(--label);color:var(--dim);line-height:1.55;overflow-wrap:anywhere}
 dialog p{margin:9px 0}
+.siteHead{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:16px 0 6px}
+#siteDomain,#sitePages span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#siteCount{flex:none}
+#siteSearch .check,.siteFilters{font-size:var(--label)}
+#sitePages{max-height:clamp(88px,28vh,250px);overflow:auto;overscroll-behavior:contain;border-block:1px solid var(--rule);margin-bottom:6px}
+#sitePages label{min-height:34px;padding:0 6px}
+#sitePages label:hover{background:var(--hover)}
+#sitePages label:has(:disabled){opacity:.58;cursor:default}
+.siteFilters{display:grid;grid-template-columns:1.3fr 1fr;gap:16px;margin-top:16px}
+.siteFilters label{display:grid;gap:5px;min-width:0;color:var(--muted)}
+.siteFilters input{height:var(--hit);border:1px solid var(--btn-border);border-radius:5px;padding:0 10px;background:var(--surface)}
+#siteSearch .actions{margin-top:14px}
+#siteNotice .iconBtn{width:26px;height:26px}
+@media(max-height:610px){
+ #siteSearch{padding:16px 20px}
+ #sitePages{max-height:84px}
+ #siteHint,.siteHead,.siteFilters,#siteSearch .actions{margin-block:6px}
+}
+#diagnosticReport{white-space:pre-line;color:var(--ink);padding:12px;background:var(--hover);border-radius:6px;line-height:1.65;margin:18px 0 12px}
 dialog ol{padding-left:22px;margin:16px 0}
 dialog li{padding-left:4px;margin:10px 0}
 dialog li strong{font-weight:620;color:var(--ink)}

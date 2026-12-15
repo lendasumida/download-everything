@@ -105,26 +105,29 @@ pub fn extension(name: &str) -> String {
         .to_ascii_lowercase()
 }
 
+include!(concat!(env!("OUT_DIR"), "/file_types.rs"));
+
 pub fn kind(name: &str) -> &'static str {
-    match extension(name).as_str() {
-        "jpeg" | "jpg" | "png" | "apng" | "svg" | "webp" | "avif" | "gif" | "tiff" | "tif"
-        | "bmp" | "ico" | "jfif" | "heif" | "heic" | "jxl" | "raw" | "psd" | "ai" | "eps"
-        | "cdr" => "image",
-        "mp4" | "m4v" | "mkv" | "mov" | "webm" | "avi" | "flv" | "mpg" | "mpeg" | "ogv" | "3gp"
-        | "wmv" => "video",
-        "mp3" | "ogg" | "oga" | "m4a" | "aac" | "wav" | "flac" | "opus" | "weba" | "aiff"
-        | "wma" => "audio",
-        "pdf" | "doc" | "docx" | "xls" | "xlsx" | "csv" | "txt" | "md" | "odt" | "odp" | "ods"
-        | "rtf" | "epub" | "mobi" | "ppt" | "pptx" => "document",
-        "zip" | "7z" | "rar" | "bz2" | "xz" | "gz" | "tgz" | "zst" | "tar" | "iso" => "archive",
-        "srt" | "vtt" | "ttml" | "ass" | "ssa" | "sub" | "lrc" => "subtitle",
-        "woff" | "woff2" | "otf" | "ttf" | "ttc" | "eot" => "font",
-        "js" | "mjs" | "cjs" | "wasm" | "jsx" | "map" => "script",
-        "css" | "scss" | "less" => "style",
-        "xml" | "json" | "webmanifest" | "rss" | "yaml" | "yml" => "data",
-        "html" | "htm" | "xhtml" => "page",
-        _ => "other",
+    file_kind(&extension(name)).unwrap_or("other")
+}
+
+pub fn response_name(mut name: String, ext: &str) -> String {
+    let old = extension(&name);
+    if !ext.is_empty() && canonical_ext(&old) != canonical_ext(ext) {
+        if file_kind(&old).is_some() {
+            name.truncate(name.len() - old.len() - 1);
+        }
+        name.push('.');
+        name.push_str(ext);
     }
+    safe_name(&name)
+}
+
+pub fn fragment(path: &str) -> bool {
+    matches!(
+        extension(path).as_str(),
+        "m4s" | "ts" | "cmfv" | "cmfa" | "ism" | "m3u" | "key"
+    )
 }
 
 #[derive(Clone, Default, Serialize, Deserialize, Debug)]
@@ -135,10 +138,22 @@ pub struct Media {
     pub kind: String,
     pub ext: String,
     pub source: String,
+    #[serde(rename = "playerId", skip_serializing_if = "String::is_empty")]
+    pub player_id: String,
+    #[serde(rename = "frameId", skip_serializing)]
+    pub frame_id: u64,
     pub material: bool,
     pub button: bool,
+    #[serde(rename = "actionId", skip_serializing_if = "String::is_empty")]
+    pub action_id: String,
     #[serde(rename = "sizeLabel")]
     pub size_label: String,
+    #[serde(
+        rename = "foundOn",
+        skip_deserializing,
+        skip_serializing_if = "String::is_empty"
+    )]
+    pub found_on: String,
     pub poster: String,
     pub width: u32,
     pub height: u32,
@@ -193,16 +208,62 @@ pub struct LessonPanel {
 
 #[derive(Default, Deserialize, Serialize, Debug)]
 #[serde(default, rename_all = "camelCase")]
+pub struct PlayerObservation {
+    pub id: String,
+    pub frame_id: u64,
+    pub access: String,
+    pub title: String,
+    pub playing: bool,
+    pub temporary: bool,
+    pub protection: String,
+    #[serde(skip_deserializing)]
+    pub outcome: String,
+    #[serde(skip_serializing)]
+    pub sources: Vec<String>,
+}
+
+#[derive(Default, Deserialize, Serialize, Debug)]
+#[serde(default)]
+pub struct Limits {
+    pub items: u32,
+    pub sources: u32,
+    pub responses: u32,
+}
+
+#[derive(Default, Deserialize, Serialize, Debug)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SiteAction {
+    pub title: String,
+}
+
+#[derive(Default, Deserialize, Serialize, Debug)]
+#[serde(default, rename_all = "camelCase")]
 pub struct Scan {
+    #[serde(skip_serializing)]
+    pub links: Vec<String>,
+    #[serde(skip_serializing)]
+    pub links_truncated: bool,
+    pub actions: Vec<SiteAction>,
+    pub context: String,
     pub url: String,
     pub title: String,
     pub scan_id: Option<String>,
+    #[serde(skip_serializing)]
+    pub document_key: String,
+    #[serde(skip)]
+    pub unbound_restriction: String,
+    pub revision: u32,
+    #[serde(skip)]
+    pub expired: bool,
     pub items: Vec<Media>,
     pub limited: bool,
+    pub limits: Limits,
     pub blocked: u32,
     pub streams: Vec<String>,
+    pub players: Vec<PlayerObservation>,
     pub protected_media: bool,
     pub hotmart: bool,
+    pub login: bool,
     pub lesson_panel: Option<LessonPanel>,
 }
 
@@ -236,12 +297,209 @@ pub fn embedded(url: &str) -> Option<(&'static str, Vec<u8>)> {
     (!bytes.is_empty()).then_some((ext, bytes))
 }
 
+impl PlayerObservation {
+    pub fn protected(&self) -> bool {
+        self.protection == "indicated" || self.outcome == "protectedSignal"
+    }
+    pub fn unavailable(&self) -> bool {
+        self.protection != "none"
+            || matches!(self.access.as_str(), "denied" | "unknown")
+            || matches!(self.outcome.as_str(), "protectedSignal" | "accessDenied")
+    }
+}
+
 impl Scan {
+    pub fn same_document(&self, next: &Scan) -> bool {
+        !self.expired
+            && self.url == next.url
+            && match (&self.scan_id, &next.scan_id) {
+                (None, None) => true, // The caller also checks the manual reader epoch.
+                (Some(id), Some(new_id)) => {
+                    self.document_key == next.document_key
+                        && (!self.document_key.is_empty() || id == new_id)
+                }
+                _ => false,
+            }
+    }
+    pub fn restricted(&self) -> bool {
+        self.protected_media
+            || !self.unbound_restriction.is_empty()
+            || self.players.iter().any(PlayerObservation::unavailable)
+    }
+    pub fn player_allowed(&self, p: &PlayerObservation) -> bool {
+        !p.unavailable()
+            && (!self.restricted()
+                || p.access == "full"
+                    && (!self.protected_media
+                        || self.players.iter().any(PlayerObservation::protected)))
+    }
+    /// An unbound source is eligible only when the scan has no restriction.
+    /// A partial frame URL may be the pre-redirect URL of a restricted player.
+    pub fn owner(&self, url: &str) -> Result<Option<&PlayerObservation>, ()> {
+        let mut matches = self
+            .players
+            .iter()
+            .filter(|p| p.sources.iter().any(|s| s == url));
+        match matches.next() {
+            Some(p) if self.player_allowed(p) && matches.next().is_none() => Ok(Some(p)),
+            None if !self.restricted() => Ok(None),
+            _ => Err(()),
+        }
+    }
+    /// Keep a terminal resolver decision for the same player while the
+    /// browser refreshes this document. A new document starts from scratch.
+    pub fn inherit_restrictions(&mut self, prior: &Scan) {
+        if !prior.restricted() {
+            return;
+        }
+        self.unbound_restriction
+            .clone_from(&prior.unbound_restriction);
+        for p in &mut self.players {
+            if let Some(old) = prior.players.iter().find(|old| {
+                old.id == p.id
+                    && old.frame_id == p.frame_id
+                    && matches!(old.outcome.as_str(), "protectedSignal" | "accessDenied")
+                    && (old.sources == p.sources
+                        || old.sources.iter().any(|s| p.sources.contains(s)))
+            }) {
+                p.outcome.clone_from(&old.outcome);
+            }
+        }
+        self.apply_restrictions();
+    }
+    /// Apply the same rule before displaying a scan and after late metadata.
+    /// Retain the original remote index when removing a local gallery row.
+    pub fn apply_restrictions(&mut self) {
+        self.protected_media |= self.unbound_restriction == "protectedSignal"
+            || self.players.iter().any(PlayerObservation::protected);
+        if !self.restricted() {
+            return;
+        }
+        let mut blocked = HashSet::new();
+        let mut allowed = HashSet::new();
+        let mut attributed = HashSet::new();
+        let mut seen = HashSet::new();
+        for p in &self.players {
+            let ok = self.player_allowed(p);
+            if ok {
+                allowed.insert(p.id.as_str());
+            }
+            for url in &p.sources {
+                if !ok || !seen.insert(url.as_str()) {
+                    blocked.insert(url.as_str());
+                } else {
+                    attributed.insert((p.frame_id, url.as_str()));
+                }
+            }
+        }
+        self.items.retain(|item| {
+            if item.button {
+                return true;
+            }
+            if blocked.contains(item.url.as_str())
+                || !item.player_id.is_empty() && !allowed.contains(item.player_id.as_str())
+            {
+                return false;
+            }
+            if !item.format.is_empty() {
+                return allowed.contains(item.player_id.as_str());
+            }
+            if item.kind == "video"
+                || item.kind == "audio"
+                    && !item.material
+                    && !matches!(item.source.as_str(), "Anexo" | "Link" | "Material da aula")
+            {
+                return attributed.contains(&(item.frame_id, item.url.as_str()));
+            }
+            true
+        });
+    }
+    // Only allow counts, static states and version digits across the clipboard boundary.
+    pub fn diagnostic(&self, version: &str, focus: Option<&str>) -> String {
+        let version: String = version
+            .chars()
+            .filter(|c| c.is_ascii_digit() || *c == '.')
+            .take(24)
+            .collect();
+        let mut lines = vec![
+            format!(
+                "Download Everything {} · {}",
+                env!("CARGO_PKG_VERSION"),
+                if self.scan_id.is_some() {
+                    format!("Firefox · extensão {version}")
+                } else {
+                    "Link manual".into()
+                }
+            ),
+            format!(
+                "{} {} · {} materiais · {} fontes de mídia",
+                self.players.len(),
+                if self.players.len() == 1 {
+                    "player"
+                } else {
+                    "players"
+                },
+                self.items.iter().filter(|f| f.material).count(),
+                self.streams.len()
+            ),
+        ];
+        for p in &self.players {
+            if focus.is_some_and(|id| id != p.id) {
+                continue;
+            }
+            let mut state = vec![match p.access.as_str() {
+                "full" => "Player acessível",
+                "partial" => "Acesso parcial",
+                "denied" => "Acesso recusado",
+                _ => "Acesso desconhecido",
+            }];
+            if p.playing {
+                state.push("Em reprodução");
+            }
+            if p.temporary {
+                state.push("Endereço temporário");
+            }
+            if p.protection == "indicated" {
+                state.push("Sinal de proteção");
+            }
+            if p.protection == "uncertain" {
+                state.push("Origem incerta");
+            }
+            if let Some(status) = match p.outcome.as_str() {
+                "timedOut" => Some("Tempo esgotado"),
+                "toolUnavailable" => Some("Componente ausente"),
+                "unknown" => Some("Falha sem diagnóstico"),
+                "protectedSignal" => Some("Sinal de proteção"),
+                "unsupported" => Some("Formato incompatível"),
+                "accessDenied" => Some("Acesso recusado"),
+                "ready" => Some("Qualidades disponíveis"),
+                _ => None,
+            } {
+                state.push(status);
+            }
+            lines.push(state.join(" · "));
+        }
+        if self.limited {
+            lines.push(format!(
+                "Leitura parcial · descartes em {} respostas, {} fontes e {} itens",
+                self.limits.responses, self.limits.sources, self.limits.items
+            ));
+        }
+        lines.join("\r\n")
+    }
+    pub fn accepts_update(&self, next: &Scan) -> bool {
+        self.same_document(next)
+            && self.scan_id.is_some()
+            && self.scan_id == next.scan_id
+            && next.revision > self.revision
+    }
     /// Merge only the delayed materials for this gallery. Native formats may
     /// already have been inserted, so use Firefox's offset for remote actions.
     pub fn append_materials(&mut self, mut delta: Scan, offset: usize) -> Result<bool> {
-        if self.scan_id.is_none()
+        if self.expired
+            || self.scan_id.is_none()
             || self.scan_id != delta.scan_id
+            || self.revision != delta.revision
             || self.url != delta.url
             || self.lesson_panel.is_none()
             || delta.lesson_panel.is_none()
@@ -309,6 +567,29 @@ impl Scan {
             "Não consegui ler esta página. Tente pela extensão do Firefox."
         );
         self.title = self.title.chars().take(250).collect();
+        if self.document_key.len() > 64
+            || !self
+                .document_key
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        {
+            self.document_key.clear();
+        }
+        if self.scan_id.is_none() || !matches!(self.context.as_str(), "link" | "selection") {
+            self.context.clear();
+        }
+        if self.scan_id.is_none() || !self.context.is_empty() {
+            self.actions.clear();
+        }
+        self.actions.truncate(24);
+        for action in &mut self.actions {
+            action.title = action
+                .title
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(90)
+                .collect();
+        }
         if self.scan_id.is_none() {
             self.lesson_panel = None;
         } else if let Some(panel) = self.lesson_panel.as_mut() {
@@ -320,13 +601,45 @@ impl Scan {
                 .collect();
             panel.expected = panel.expected.min(999);
         }
-        self.limited |= self.items.len() > 4000 || self.streams.len() > 20;
+        self.limited |=
+            self.limits.items > 0 || self.limits.responses > 0 || self.limits.sources > 0;
+        self.limited |=
+            self.items.len() > 4000 || self.streams.len() > 20 || self.players.len() > 32;
+        self.players.truncate(32);
+        let mut ids = HashSet::new();
+        self.players.retain_mut(|p| {
+            if p.id.is_empty()
+                || p.id.len() > 64
+                || !p.id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                || !ids.insert(p.id.clone())
+            {
+                return false;
+            }
+            if !matches!(p.access.as_str(), "full" | "partial" | "denied") {
+                p.access = "unknown".into();
+            }
+            if !matches!(p.protection.as_str(), "indicated" | "none") {
+                p.protection = "uncertain".into();
+            }
+            p.title = p
+                .title
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(130)
+                .collect();
+            p.sources.truncate(17);
+            p.sources.retain(|s| web_url(s).is_some());
+            true
+        });
         self.items.truncate(4000);
         self.streams.truncate(20);
         self.streams.retain(|url| web_url(url).is_some());
         let mut seen = HashSet::new();
         let mut index = 0;
         self.items.retain_mut(|item| {
+            if !ids.contains(&item.player_id) {
+                item.player_id.clear();
+            }
             item.index = index;
             index += 1;
             item.material &= self.scan_id.is_some()
@@ -334,15 +647,31 @@ impl Scan {
                     kind(&item.name),
                     "document" | "audio" | "archive" | "subtitle"
                 );
+            if !item.button
+                || item.action_id.len() > 64
+                || !item
+                    .action_id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            {
+                item.action_id.clear();
+            }
             if item.button {
                 if !item.material || !item.url.is_empty() {
                     return false;
+                }
+                if !item.action_id.is_empty() {
+                    item.action_id = format!("{}-{}", item.frame_id, item.action_id);
                 }
                 // An official site action can only be sent back to the original
                 // Firefox scan by index. It has no URL for the Windows backend.
                 item.kind = kind(&item.name).into();
                 item.poster.clear();
             } else if let Some(mut url) = web_url(&item.url) {
+                if fragment(url.path()) || matches!(extension(url.path()).as_str(), "m3u8" | "mpd")
+                {
+                    return false;
+                }
                 url.set_fragment(None);
                 item.url = url.into();
             } else if let Some((ext, _)) = embedded(&item.url) {
@@ -364,6 +693,14 @@ impl Scan {
                 item.size_label.clear();
             }
             item.name = safe_name(&item.name);
+            let mut actual = extension(&item.name);
+            if file_kind(&item.ext).is_some()
+                && file_kind(&actual).is_some()
+                && canonical_ext(&item.ext) != canonical_ext(&actual)
+                && !item.button
+            {
+                return false;
+            }
             if !matches!(
                 item.kind.as_str(),
                 "image"
@@ -384,17 +721,18 @@ impl Scan {
             if web_url(&item.poster).is_none() {
                 item.poster.clear();
             }
-            if extension(&item.name).is_empty()
+            if actual.is_empty()
                 && !item.ext.is_empty()
                 && item.ext.len() <= 16
                 && item.ext.chars().all(|c| c.is_ascii_alphanumeric())
             {
                 item.name = safe_name(&format!("{}.{}", item.name, item.ext));
+                actual = extension(&item.name);
             }
             if web_url(&item.origin).is_none() || item.kind != "image" {
                 item.origin.clear();
             }
-            item.ext = extension(&item.name);
+            item.ext = actual;
             item.family = item
                 .family
                 .chars()
@@ -416,6 +754,7 @@ impl Scan {
             item.banner &= item.kind == "image";
             true
         });
+        self.apply_restrictions();
         Ok(())
     }
 }
@@ -423,6 +762,138 @@ impl Scan {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn diagnostic_does_not_copy_identifiers_names_or_addresses() {
+        let scan:Scan=serde_json::from_value(serde_json::json!({
+            "scanId":"secret","url":"https://private.test/t","title":"secret",
+            "players":[{"id":"private","title":"secret","access":"partial","protection":"none","sources":["https://private.test/t"]}]
+        })).unwrap();
+        let msg = scan.diagnostic("0.5.0secret", None);
+        assert!(msg.contains("1 player") && msg.contains("Acesso parcial"));
+        assert!(!msg.contains("private") && !msg.contains("secret") && !msg.contains("http"));
+    }
+
+    #[test]
+    fn player_report_shows_only_the_requested_state() {
+        let scan: Scan = serde_json::from_value(serde_json::json!({"players":[
+            {"id":"abc","access":"partial","protection":"none"},
+            {"id":"private","access":"full","protection":"indicated","title":"secret"}
+        ]}))
+        .unwrap();
+        let msg = scan.diagnostic("0.5.0", Some("abc"));
+        assert!(
+            msg.contains("Acesso parcial") && !msg.contains("proteção") && !msg.contains("abc")
+        );
+    }
+
+    #[test]
+    fn manual_response_rejects_ambiguous_and_incompatible_files() {
+        assert_eq!(mime_ext("image/tiff"), Some("tiff"));
+        assert_eq!(mime_ext("video/mpeg"), Some("mpeg"));
+        assert_eq!(mime_ext("font/woff2"), Some("woff2"));
+        assert_eq!(mime_ext("video/mp4"), Some("mp4"));
+        assert_eq!(mime_ext("application/dash+xml"), Some("mpd"));
+        assert!(mime_ext("text/html").is_none());
+        assert!(fragment("clip.m4s"));
+    }
+
+    #[test]
+    fn keeps_inferred_extension_for_the_filter() {
+        let mut scan: Scan = serde_json::from_value(serde_json::json!({"url":"https://site.test/",
+            "items":[{"url":"https://cdn.test/data","kind":"document","name":"Aula","ext":"pdf"}]}))
+        .unwrap();
+        scan.clean().unwrap();
+        assert_eq!(scan.items[0].name, "Aula.pdf");
+        assert_eq!(scan.items[0].ext, "pdf");
+    }
+    #[test]
+    fn normalized_names_respect_types_and_parameters() {
+        let mut scan: Scan = serde_json::from_value(serde_json::json!({
+          "url":"https://example.test/", "items":[
+           {"url":"https://cdn.test/get?id=a","kind":"document","name":"..\\dados.xlsx"},
+           {"url":"https://cdn.test/get?id=b","kind":"document","name":"dados.xlsx"},
+           {"url":"https://cdn.test/name.m3u8?x=1","kind":"video","name":"fake.mp4"},
+           {"url":"https://cdn.test/chunk.m4s","kind":"video","name":"chunk.mp4"},
+           {"url":"https://cdn.test/run","kind":"document","name":"setup.exe","ext":"pdf"},
+           {"url":"https://cdn.test/wrong","kind":"document","name":"roteiro.docx","ext":"pdf"}
+          ]
+        }))
+        .unwrap();
+        scan.clean().unwrap();
+        assert_eq!(scan.items.len(), 2);
+        assert_ne!(scan.items[0].url, scan.items[1].url);
+        assert!(
+            scan.items
+                .iter()
+                .all(|f| f.name.ends_with("dados.xlsx") && !f.name.contains('\\'))
+        );
+        assert_eq!(kind("imagem.dng"), "image");
+        assert_eq!(kind("arquivo.dfxp"), "subtitle");
+    }
+    #[test]
+    fn playback_preserves_large_firefox_frame_ids() {
+        let payload = serde_json::json!({"url":"https://lesson.test/", "players":[{"id":"p1","frameId":12884901889_u64,"protection":"none","access":"full"}],
+            "items":[{"url":"https://cdn.test/a.mp4","frameId":12884901889_u64,"playerId":"p1","kind":"video"}]});
+        let mut scan: Scan = serde_json::from_value(payload).unwrap();
+        scan.clean().unwrap();
+        assert_eq!(scan.items[0].frame_id, 12884901889_u64);
+        assert_eq!(scan.items[0].frame_id, scan.players[0].frame_id);
+    }
+
+    #[test]
+    fn reuse_requires_a_live_document_even_if_url_and_player_ids_repeat() {
+        let snapshot = |id: &str, document: &str| Scan {
+            url: "https://aula.test/1".into(),
+            scan_id: Some(id.into()),
+            document_key: document.into(),
+            revision: 1,
+            streams: vec!["https://cdn.test/play.m3u8".into()],
+            ..Default::default()
+        };
+        let mut old = snapshot("first", "doc");
+        let refresh = snapshot("second", "doc");
+        let mut reload = snapshot("first", "reloaded");
+        reload.revision += 1;
+        assert_eq!(crate::video::sources(&old), crate::video::sources(&reload));
+        assert!(old.same_document(&refresh));
+        assert!(!old.same_document(&reload));
+        assert!(!old.accepts_update(&reload));
+        assert!(!snapshot("first", "").same_document(&snapshot("second", "")));
+        old.expired = true;
+        assert!(!old.same_document(&refresh));
+        assert!(crate::video::sources(&old).is_empty());
+    }
+    #[test]
+    fn opaque_button_identity_is_scoped_to_its_frame() {
+        let mut scan:Scan=serde_json::from_value(serde_json::json!({"url":"https://aula.test/","scanId":"test","items":[
+          {"button":true,"material":true,"actionId":"same","name":"Aula.pdf","frameId":31},
+          {"button":true,"material":true,"actionId":"same","name":"Aula.pdf","frameId":32},
+          {"button":true,"material":true,"actionId":"https://invalid.test/","name":"Aula.pdf","frameId":32}
+        ]})).unwrap();
+        scan.clean().unwrap();
+        assert_ne!(scan.items[0].action_id, scan.items[1].action_id);
+        assert!(scan.items[2].action_id.is_empty());
+    }
+    #[test]
+    fn playback_requires_same_scan_page_and_newer_revision() {
+        let scan = |id: &str, page: &str, n: u32| Scan {
+            scan_id: Some(id.to_owned()),
+            url: page.to_owned(),
+            revision: n,
+            ..Default::default()
+        };
+        let old = scan("one", "https://lesson.test/1", 2);
+        assert!(old.accepts_update(&scan("one", "https://lesson.test/1", 3)));
+        assert!(!old.accepts_update(&scan("one", "https://lesson.test/1", 2)));
+        assert!(!old.accepts_update(&scan("one", "https://lesson.test/1", 1)));
+        assert!(!old.accepts_update(&scan("two", "https://lesson.test/1", 3)));
+        assert!(!old.accepts_update(&scan("one", "https://lesson.test/2", 3)));
+        assert!(!Scan::default().accepts_update(&Scan {
+            revision: 1,
+            ..Default::default()
+        }));
+    }
+
     #[test]
     fn delayed_materials_preserve_remote_indices_and_ignore_stale_scans() {
         let mut initial: Scan = serde_json::from_value(serde_json::json!({

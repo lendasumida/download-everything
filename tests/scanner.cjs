@@ -2,7 +2,7 @@
 const {readFileSync} = require("node:fs");
 const {runInNewContext}=require("node:vm");
 const assert=require("node:assert/strict");
-const scan=readFileSync("firefox/scan.js","utf8");
+const scan=["file-types.js","limits.js","scan.js"].map(f=>readFileSync("firefox/"+f,"utf8")).join("\n");
 const source="https://publisher.test/containers";
 const photo="https://publisher.test/foto.jpg";
 const small="https://encrypted-tbn0.gstatic.com/images?q=tbn:ABC&usqp=CAU";
@@ -10,12 +10,19 @@ function node(localName,attrs,props={}) {
   return {localName,id:"",getAttribute:k=>attrs[k]??null,hasAttribute:k=>k in attrs,
     closest:()=>null,querySelector:()=>null,querySelectorAll:()=>[],...props};
 }
-function collect(url,nodes,scripts=[],responses=[]) {
+function collect(url,nodes,scripts=[],responses=[],resources=[]) {
   const document={URL:url,baseURI:url,contentType:"text/html",title:"Demo",querySelectorAll:()=>nodes,
     scripts:scripts.map(textContent=>({textContent}))};
-  const window={document,getComputedStyle:()=>({backgroundImage:"none",content:"none"}),performance:{getEntriesByType:()=>[]}};
+  const window={document,getComputedStyle:()=>({backgroundImage:"none",content:"none"}),performance:{getEntriesByType:()=>resources}};
   return runInNewContext(scan,{document,window,location:new URL(url),URL,__deResponseTypes:responses},{timeout:2000});
 }
+module.exports={node,collect};
+if (require.main===module) {
+const vimeo="https://player.vimeo.com/video/76979871", fake="https://login.test/playlist.m3u8";
+const embeddedPage=collect(source,[node("iframe",{src:vimeo}),node("iframe",{src:fake})],[],[],
+  [vimeo,fake].map(name=>({name,initiatorType:"iframe",contentType:"text/html"})));
+assert.deepEqual(Array.from(embeddedPage.streams),[vimeo]);
+assert(!embeddedPage.items.some(i=>i.kind==="video"));
 const anchor=node("a",{href:source});
 const image=node("img",{src:small,alt:"Como escolher o container certo"},{
   clientWidth:540,naturalWidth:638,naturalHeight:480,currentSrc:small,
@@ -100,4 +107,42 @@ for(const [path,kind,ext] of [
 assert.equal(cross.streams.length,3);
 assert(cross.streams.every(h=>!h.includes("evil") && !h.includes("other.test")));
 assert(!cross.items.some(i=>i.url.includes("settings/delete") || i.url.startsWith("javascript:")));
+function playerSemArquivo(){
+  const page="https://club.hotmart.com/aula";
+  const embedded=collect(page,[node("iframe",{src:"https://player.hotmart.com/video/demo"})]);
+  assert.equal(embedded.players?.length,1,"player da aula presente mesmo sem arquivo");
+  assert.equal(embedded.players[0].access,"partial");
+  assert.equal(embedded.items.filter(i=>i.kind==="video").length,0);
+  assert.equal(collect(page,[node("iframe",{src:"https://other.test/account"})]).players.length,0);
+  const temp=collect(page,[node("video",{},{
+    currentSrc:"blob:https://player.test/a",paused:false,readyState:4,videoWidth:1280,videoHeight:720
+  })]);
+  assert.equal(temp.players[0].playing,true);
+  assert.equal(temp.players[0].temporary,true);
+  assert.equal(temp.players[0].protection,"none");
+  assert.equal(temp.protectedMedia,false);
+  assert.equal(temp.items.some(i=>i.kind==="video"),false);
+  const direct=collect(page,[node("video",{src:"/video.mp4"})]);
+  assert.equal(direct.items.find(i=>i.kind==="video").playerId,direct.players[0].id);
+  assert.equal(protectedPage.players[0].protection,"indicated");
+}
+playerSemArquivo();
+function accessRefusalIsLocal() {
+  const a="https://cdn.test/a.mp4", b="https://cdn.test/b.mp4";
+  const players=[node("video",{src:a}),node("video",{src:b})];
+  const denied=collect(source,players,[],[{url:a,status:403},{url:"https://cdn.test/ad.jpg",status:401}]);
+  assert.equal(denied.players[0].access,"denied");
+  assert.equal(denied.players[1].access,"full");
+  assert(!denied.protectedMedia);
+  assert.deepEqual(Array.from(denied.items.filter(f=>f.kind==="video"),f=>f.url),[b]);
+  const mixed=collect(source,[node("video",{src:a},{mediaKeys:{}}),node("video",{src:b})],[],
+    [{url:a,kind:"video"},{url:b,kind:"video"},{url:"https://cdn.test/ambiguous.m3u8",stream:true}]);
+  assert.deepEqual(Array.from(mixed.items.filter(f=>f.kind==="video"),f=>f.url),[b]);
+  assert.equal(mixed.streams.length,0);
+  const blob=collect(source,[node("video",{},{currentSrc:"blob:https://cdn.test/123",readyState:3,paused:false})],[],
+    [{url:"https://cdn.test/master",stream:true}]);
+  assert(blob.players[0].sources.includes("https://cdn.test/master"));
+}
+accessRefusalIsLocal();
 console.log("OK · Imagens, anexos, tipos MIME, feeds, metadados, players, ações de aula e mídia protegida.");
+}

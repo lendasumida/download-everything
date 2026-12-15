@@ -21,6 +21,8 @@ DATA.mkdir(exist_ok=True)
 os.environ["SE_AVOID_STATS"] = "true"
 SLOW = bytes(range(256)) * 16384
 REQUESTS = []
+EXPORTS = []
+SITE_VISITS = []
 PAGE = """<!doctype html><html><head><meta charset=utf-8><title>Galeria de viagem</title>
 <style>.banner{height:110px;background-image:url(/panorama.svg)}.capa::before{content:'';display:block;background:url(/flores.svg)}</style></head><body>
 <img src="/serra.svg"><img src="/praia.svg"><div class="banner"></div>
@@ -109,20 +111,130 @@ def archive(folder):
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self,*args): pass
+    def do_POST(self):
+        if self.path!="/gerar":
+            self.send_error(405)
+            return
+        EXPORTS.append(1)
+        payload=b"example,values\\n1,2"
+        self.send_response(200)
+        self.send_header("Content-Type","application/octet-stream")
+        self.send_header("Content-Disposition",'attachment; filename="exportacao.csv"')
+        self.send_header("Content-Length",str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
     def do_GET(self):
         path = urlsplit(self.path).path
         name = path.split("/")[-1]
         kind = "application/octet-stream"
-        if path=="/pagina": data,kind=PAGE,"text/html; charset=utf-8"
+        if path=="/pagina":
+            data,kind=PAGE,"text/html; charset=utf-8"
+            if urlsplit(self.path).query=="outra":
+                data+=b'<script>fetch("/inicio-da-rede")</script>'
+        elif path=="/inicio-da-rede":
+            data=b"cabecalho do exemplo"
+            self.send_response(200)
+            self.send_header("Content-Type","application/octet-stream")
+            self.send_header("Content-Disposition",'attachment; filename="precoce.xlsx"')
+            self.send_header("Content-Length",str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
         elif path=="/materiais" and urlsplit(self.path).query=="radix":
             data,kind=b'<!doctype html><meta charset=utf-8><title>Radix</title><main id="root"></main><script src="/fixture.js"></script>',"text/html; charset=utf-8"
         elif path=="/fixture.js":
             data,kind=(ROOT/".tools/radix-test/fixture.js").read_bytes(),"text/javascript; charset=utf-8"
         elif path=="/materiais": data,kind=LESSON,"text/html; charset=utf-8"
+        elif path=="/site":
+            data,kind=b"""<!doctype html><title>Acervo</title><a href="/inicio.pdf">Arquivo principal</a>
+            <a href="/site/one#top">Mapas</a><a href="/site/one">Mapas</a><a href="/site/two">Rotas</a>
+            <a href="/site/escape">Saida</a><a href="/site/slow">Lento</a><a href="/site#menu">Inicio</a>
+            <a href="http://localhost:PORT/site/forbidden">Outro site</a><a href="/site/account">Conta</a>
+            <a href="/site/delete?id=4">Excluir</a><a href="/site/private?token=abc">Privado</a>
+            <form action="/site/submit"><a href="/site/form">Enviar</a></form>""".replace(b"PORT",str(self.server.server_port).encode()),"text/html"
+        elif path.startswith("/site/"):
+            SITE_VISITS.append((path,"SITE_CHOSEN" in report(),any(self.headers.get(k) for k in ("Cookie","Authorization","Referer"))))
+            if path=="/site/escape":
+                self.send_response(302)
+                self.send_header("Location",BASE.replace("127.0.0.1","localhost")+"/site/forbidden")
+                self.end_headers()
+                return
+            if path=="/site/slow":
+                time.sleep(1.8)
+                data=b'<a href="/atrasado.pdf">Depois</a>'
+            elif path=="/site/one":
+                data=b"""<a href="/site">Ciclo</a><a href="/site/two">Seguinte</a><a href="/site/third">Mais</a>
+                <a href="/ficha.pdf" data-size="4096">Dados</a><a href="/pequeno.pdf" data-size="50">Menor</a>
+                <a href="https://cdn.example.org/docs/rota.pdf?id=1">Rota 1</a><video src="/aula.mp4"></video>"""
+            elif path=="/site/two":
+                data=b"""<a href="/ficha.pdf">Duplicado</a><a href="https://cdn.example.org/docs/rota.pdf?id=2">Rota 2</a>
+                <a href="/anexo" download="colecao.pdf">Colecao</a><a href="/conta/logout">Sair</a>"""
+            else:
+                self.send_error(403)
+                return
+            kind="text/html"
+        elif path=="/actions":
+            data,kind=b"""<!doctype html><meta charset="utf-8"><title>Arquivos</title>
+              <a id="link" href="/somente.pdf">Somente um</a>
+              <p id="trecho"><a href="/a.zip">Parte inicial</a><span id="texto"> Intervalo selecionado </span><a href="/b.mp3">Parte final</a></p>
+              <a href="/outro.zip">Fora</a><a href="/perfil">Minha conta</a>
+              <button id="ambiguous">Download</button><button>Continuar</button>
+              <form method="post" action="/gerar" target="gerador"><input name="f" type="hidden" value="csv">
+                <button id="exportar">Exportar CSV</button></form>
+              <iframe name="gerador"></iframe>
+              <script>window.presses=0;document.addEventListener("click",()=>window.presses++)</script>""","text/html"
+        elif path=="/delayed":
+            data,kind=b"""<!doctype html><meta charset=utf-8><title>Loading test</title>
+            <a href="/antes.pdf">Antes</a>
+            <img src="/mini-350x200.svg" width="350" height="200">
+            <script>
+            setTimeout(()=>fetch('/clip?id=15'),2100);
+            setTimeout(()=>{
+              document.querySelector("img").srcset="/mini-350x200.svg 350w, /grande-1400x800.svg 1400w";
+              document.body.insertAdjacentHTML('beforeend','<a href="/depois.pdf">Novo</a><a href="/depois.pdf">Repetido</a>');
+              fetch('/tabela');
+            },3100);
+            </script>""","text/html"
+        elif path=="/tabela":
+            data,kind=b"fixture","application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        elif path=="/clip":
+            data,kind=b"fixture","video/mp4"
+        elif path in ("/real.pdf","/anexo-real"):
+            data,kind=b"%PDF-1.4\n%%EOF\n","application/pdf"
+        elif path=="/login.pdf":
+            data,kind=b'<title>Login</title><form><input type="password"></form>',"text/html"
+        elif path in ("/anexo-falso","/falso.pdf"):
+            data,kind=b'<title>Login</title><form><input type="password"></form>',"text/html; charset=utf-8"
+        elif path=="/link-falso":
+            data,kind=b'<title>Anexo</title><a href="/falso.pdf">Documento</a>',"text/html"
+        elif path=="/outra-pagina":
+            data,kind=b'<title>Fim</title><a href="/unico.zip">OK</a>',"text/html"
+        elif path=="/muda":
+            data,kind=b"""<title>Inicio</title><a href="/primeiro.pdf">Um</a>
+            <script>setTimeout(()=>{history.pushState({},'', '/fora');document.body.insertAdjacentHTML('beforeend','<a href="/mistura.pdf">Outra</a>')},2500)</script>""","text/html"
+        elif path=="/redirecionar":
+            self.send_response(302)
+            self.send_header("Location","/delayed")
+            self.end_headers()
+            return
+        elif path=="/playback":
+            data,kind=("""<!doctype html><meta charset="utf-8"><title>Teste de reprodução</title>
+            <a href="/roteiro.pdf">Material</a><video title="Primeiro" muted autoplay></video>
+            <iframe src="http://localhost:PORT/quadro-video"></iframe>
+            <script>const v=document.querySelector('video'),c=document.createElement('canvas');
+              c.width=320;c.height=180;v.srcObject=c.captureStream(10);
+              setInterval(()=>{c.getContext('2d').fillRect(0,0,100,60)},100);v.play()</script>"""
+            .replace("PORT",str(self.server.server_port)).encode()),"text/html; charset=utf-8"
+        elif path=="/quadro-video":
+            data,kind=b'<title>Quadro</title><video preload="none" title="Outro site" src="/aula.mp4"></video>',"text/html"
         elif path=="/player":
             data,kind=b'<html><body><a download href="/quadro.epub">Livro</a></body></html>',"text/html"
         elif path=="/manifest.mpd" or (name.startswith(("chunk-stream","init-stream")) and name.endswith(".m4s")):
             data,kind=(DATA/name).read_bytes(),("application/dash+xml" if path=="/manifest.mpd" else "video/iso.segment")
+        elif path=="/vimeo":
+            # Public Vimeo Player SDK example. No playback or download is started.
+            data,kind=b"""<!doctype html><meta charset="utf-8"><title>Vimeo Player</title>
+              <iframe src="https://player.vimeo.com/video/76979871" title="Vimeo"></iframe>""","text/html"
         elif path=="/aviso":
             # The iframe uses srcdoc. No Hotmart or third-party request is issued.
             data,kind=b"""<!doctype html><html lang="pt-BR"><title>Aula de teste</title>
@@ -147,6 +259,10 @@ class Handler(BaseHTTPRequestHandler):
         REQUESTS.append((path, start, headers.get("If-Range")))
         self.send_response(206 if start else 200)
         self.send_header("Content-Type",kind)
+        if path in ("/anexo-falso","/falso.pdf"):
+            self.send_header("Content-Disposition",'attachment; filename="Guia.pdf"')
+        if path=="/anexo-real":
+            self.send_header("Content-Disposition",'attachment; filename="Guia-real.pdf"')
         if name.endswith((".bin",".zip")): self.send_header("Content-Disposition",f'attachment; filename="{name}"')
         self.send_header("Accept-Ranges","bytes")
         self.send_header("ETag",'"teste-123"')
@@ -178,8 +294,11 @@ def run(phase):
 def scenario(phase):
     app=run(phase)
     try:
-        wait(phase.upper()+"_OK",160 if phase=="gallery" else 40)
+        wait(phase.upper()+"_OK",160 if phase in ("gallery","vimeo") else 40)
         assert app.wait(timeout=5)==0
+        if phase=="site_search":
+            assert SITE_VISITS==[("/site/"+page,True,False) for page in ("one","two","escape","slow")], SITE_VISITS
+            print("OK  Visitas somente por escolha, sem cookies, autenticação, nova camada ou destinos externos.",flush=True)
         if phase=="gallery":
             photo=max((DATA/"downloads").rglob("*9460188482*.jpg"),key=lambda p:p.stat().st_mtime)
             info=json.loads(subprocess.check_output([str(EXE.parent/"video/ffprobe.exe"),"-v","error","-show_entries",
@@ -235,7 +354,37 @@ def panels():
         scripts="\n".join((ROOT/"firefox"/script).read_text("utf-8") for script in ("materials.js","lesson.js"))
         check_panels(browser, BASE, scripts)
 
-def firefox(materials=False, retry=False, radix=False):
+def permission_dialog(browser, ok):
+    """Only the add-on in this disposable Firefox profile, on loopback fixtures."""
+    from selenium.webdriver.support.ui import WebDriverWait
+    home=browser.current_window_handle
+    WebDriverWait(browser,10).until(lambda b:len(b.window_handles)>1)
+    browser.switch_to.window(next(w for w in browser.window_handles if w!=home))
+    button=WebDriverWait(browser,6).until(lambda b:b.find_element("id","enable"))
+    assert "localhost" in browser.find_element("tag name","main").text
+    button.click()
+    with browser.context(browser.CONTEXT_CHROME):
+        WebDriverWait(browser,8).until(lambda b:b.execute_script("""
+            const prompt=[...document.querySelectorAll('popupnotification')].find(e=>!e.hidden && e.id.includes("webext-permissions"));
+            const b=prompt?.querySelector(".popup-notification-"+(arguments[0]?"primary":"secondary")+"-button");
+            if (!b || b.disabled) return false;
+            b.click();return true;""",ok))
+    WebDriverWait(browser,8).until(lambda b:len(b.window_handles)==1)
+    browser.switch_to.window(home)
+
+def menu_action(browser,target,title):
+    from selenium.webdriver.common.action_chains import ActionChains
+    from selenium.webdriver.support.ui import WebDriverWait
+    ActionChains(browser).context_click(browser.find_element("id",target)).perform()
+    with browser.context(browser.CONTEXT_CHROME):
+        WebDriverWait(browser,5).until(lambda b:b.execute_script("""
+            const menu=document.getElementById('contentAreaContextMenu');
+            const item=[...menu.querySelectorAll('menuitem')].find(e=>e.label===arguments[0] && !e.hidden && !e.disabled);
+            if(!item)return false;
+            item.doCommand();menu.hidePopup();return true;
+        """,title))
+
+def firefox(materials=False, retry=False, radix=False, playback=False, actions=False):
     prior=DATA/"historico.json"
     if prior.is_file():
         records=json.loads(prior.read_text(encoding="utf-8"))
@@ -244,7 +393,7 @@ def firefox(materials=False, retry=False, radix=False):
     from selenium.webdriver.common.keys import Keys
     dest=DATA/("firefox-"+str(time.time_ns()))
     dest.mkdir()
-    phase="radix" if radix else "retry" if retry else "materials" if materials else "firefox"
+    phase="actions" if actions else "playback" if playback else "radix" if radix else "retry" if retry else "materials" if materials else "firefox"
     if radix:
         subprocess.run(["node",str(ROOT/"tests/support/bundle-radix.cjs")],cwd=ROOT,check=True)
     app=run(phase)
@@ -255,7 +404,10 @@ def firefox(materials=False, retry=False, radix=False):
         print("Firefox",browser.capabilities["browserVersion"],flush=True)
         addon=DATA/"Firefox/Download-Everything.zip"
         print("Extensão",browser.install_web_extension(str(addon),permanent=False),flush=True)
-        browser.get(BASE+("/materiais?radix" if radix else "/materiais?retry" if retry else "/materiais" if materials else "/pagina"))
+        browser.get(BASE+("/actions" if actions else "/playback" if playback else "/materiais?radix" if radix else "/materiais?retry" if retry else "/materiais" if materials else "/pagina"))
+        if playback:
+            from selenium.webdriver.support.ui import WebDriverWait
+            WebDriverWait(browser,9).until(lambda b:b.execute_script("const v=document.querySelector('video');return !v.paused && v.readyState>=2"))
         if radix:
             from selenium.webdriver.support.ui import WebDriverWait
             selector='#lesson-tabs button[role="tab"][aria-controls$="-content-materials"]'
@@ -270,6 +422,52 @@ def firefox(materials=False, retry=False, radix=False):
         with browser.context(browser.CONTEXT_CHROME):
             ActionChains(browser).key_down(Keys.ALT).key_down(Keys.SHIFT).send_keys('d').key_up(Keys.SHIFT).key_up(Keys.ALT).perform()
         time.sleep(1.3)
+        if actions:
+            wait("REVELAR",16)
+            assert browser.execute_script("return window.presses")==0 and not EXPORTS
+            from selenium.webdriver.support.ui import WebDriverWait
+            WebDriverWait(browser,8).until(lambda b:b.execute_script("return document.activeElement.id==='exportar'"))
+            assert not EXPORTS and browser.execute_script("return window.presses")==0
+            browser.find_element("id","exportar").click()
+            wait("MENU_LINK",16)
+            assert EXPORTS==[1] and browser.execute_script("return window.presses")==1
+            menu_action(browser,"link","Analisar este link")
+            wait("MENU_SELECAO",14)
+            browser.execute_script("""
+              const a=document.querySelectorAll('#trecho a'),range=document.createRange();
+              range.setStart(a[0].firstChild,3);range.setEnd(a[1].firstChild,4);
+              getSelection().removeAllRanges();getSelection().addRange(range);
+            """)
+            menu_action(browser,"texto","Analisar seleção")
+            wait("FECHAR_CONTEXTO",12)
+            original=browser.current_window_handle
+            browser.switch_to.new_window("tab")
+            fallback=browser.current_window_handle
+            browser.get(BASE+"/actions?outra")
+            browser.switch_to.window(original)
+            browser.close()
+            browser.switch_to.window(fallback)
+            wait("ACTIONS_OK",12)
+            assert app.wait(timeout=8)==0
+            assert browser.execute_script("return window.presses")==0 and EXPORTS==[1]
+            assert len(list(dest.glob("exportacao*.csv")))==1
+            return
+        if playback:
+            wait("NEGAR_QUADRO",15)
+            permission_dialog(browser,False)
+            wait("PERMITIR_QUADRO",12)
+            permission_dialog(browser,True)
+            wait("NOVO_PLAYER",20)
+            browser.execute_script("""const v=document.createElement('video');
+                v.title="Tardio";v.preload="none";v.src="/tardio.mp4";document.body.append(v)""")
+            wait("NAVEGAR_AULA",14)
+            browser.execute_script("""history.pushState({},'','/playback?nova');
+                document.querySelector('video').dispatchEvent(new Event("encrypted"));
+                const a=document.createElement('a');a.href='/outra.pdf';a.download='outra.pdf';document.body.append(a);""")
+            wait("PLAYBACK_OK",15)
+            assert app.wait(timeout=8)==0
+            assert not any(p.is_file() for p in dest.iterdir())
+            return
         if phase=="firefox" and "Aba analisada" not in report():
             with browser.context(browser.CONTEXT_CHROME):
                 print("Comando",browser.execute_script("""const key=document.querySelector('#ext-keyset-id-download-everything_local_app key'); key.doCommand(); return key.outerHTML;"""),flush=True)
@@ -418,7 +616,7 @@ def media():
 if __name__=="__main__":
     parser=argparse.ArgumentParser()
     parser.add_argument("--release",action="store_true",help="Use the separately staged static probe under target/isolated release")
-    parser.add_argument("mode",choices=["manual","firefox","media","notices","materials","gallery","panels","retry","radix","design","all"],default="all",nargs="?")
+    parser.add_argument("mode",choices=["manual","firefox","media","vimeo","notices","materials","gallery","panels","retry","radix","playback","manual_late","actions","site_search","design","all"],default="all",nargs="?")
     mode=parser.parse_args().mode
     LOG.write_text("",encoding="utf-8")
     (DATA/"sem-integracao").unlink(missing_ok=True)
@@ -431,13 +629,18 @@ if __name__=="__main__":
         if mode in ("notices","all"): scenario("notices")
         if mode in ("design","all"): scenario("design")
         if mode=="gallery": scenario("gallery")
+        if mode in ("site_search","all"): scenario("site_search")
+        if mode in ("manual_late","all"): scenario("manual_late")
         if mode in ("manual","all"): manual()
         if mode in ("panels","all"): panels()
         if mode in ("materials","all"): firefox(materials=True)
         if mode in ("retry","all"): firefox(retry=True)
         if mode in ("radix","all"): firefox(radix=True)
+        if mode in ("playback","all"): firefox(playback=True)
+        if mode in ("actions","all"): firefox(actions=True)
         if mode in ("firefox","all"): firefox()
         if mode=="media": media()
+        if mode=="vimeo": scenario("vimeo")
     finally:
         print(report(),flush=True)
         if (DATA/"fatal.txt").exists(): print((DATA/"fatal.txt").read_text(encoding="utf-8"))
